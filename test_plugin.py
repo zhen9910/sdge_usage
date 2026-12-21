@@ -42,3 +42,11 @@ def test_plugin_and_marketplace_manifests():
 
 def test_install_script_is_executable():
     assert os.access(ROOT / "install.sh", os.X_OK)
+
+
+def test_install_script_ships_only_committed_files():
+    # A folder marketplace is copied wholesale (.env included), so install.sh
+    # must install from a `git archive` export, never from the working tree.
+    text = (ROOT / "install.sh").read_text()
+    assert "git -C \"$REPO\" archive HEAD" in text
+    assert 'marketplace add "$REPO"' not in text

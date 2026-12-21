@@ -72,12 +72,32 @@ fi
 
 # ── 3. Claude Code plugin ────────────────────────────────────────────────────
 step "Installing the Claude Code plugin"
-if claude plugin marketplace list 2>/dev/null | grep -q "❯ sdge-usage$"; then
+# Claude Code copies a folder marketplace wholesale, ignored files included
+# (.env, local settings, data). Install from an export of committed files only.
+SOURCE="$REPO"
+if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+    SOURCE="$HOME/Library/Application Support/sdge-usage/plugin-source"
+    rm -rf "$SOURCE" && mkdir -p "$SOURCE"
+    git -C "$REPO" archive HEAD | tar -x -C "$SOURCE"
+    ok "exported committed files ($(git -C "$REPO" rev-parse --short HEAD)) to $SOURCE"
+    if [[ -n "$(git -C "$REPO" status --porcelain --untracked-files=no)" ]]; then
+        printf '    ! uncommitted changes in %s are not installed\n' "$REPO"
+    fi
+fi
+
+CURRENT_SOURCE="$(claude plugin marketplace list 2>/dev/null | grep -A1 "❯ sdge-usage$" | sed -n 's/.*Source: [A-Za-z]* (\(.*\))$/\1/p')"
+if [[ -n "$CURRENT_SOURCE" && "$CURRENT_SOURCE" != "$SOURCE" ]]; then
+    claude plugin uninstall "$PLUGIN_ID" >/dev/null 2>&1 || true
+    claude plugin marketplace remove sdge-usage >/dev/null
+    ok "removed marketplace that pointed at $CURRENT_SOURCE"
+    CURRENT_SOURCE=""
+fi
+if [[ -n "$CURRENT_SOURCE" ]]; then
     claude plugin marketplace update sdge-usage >/dev/null
     ok "marketplace 'sdge-usage' refreshed"
 else
-    claude plugin marketplace add "$REPO" >/dev/null
-    ok "marketplace 'sdge-usage' added ($REPO)"
+    claude plugin marketplace add "$SOURCE" >/dev/null
+    ok "marketplace 'sdge-usage' added"
 fi
 
 if claude plugin list 2>/dev/null | grep -q "❯ $PLUGIN_ID$"; then
