@@ -221,3 +221,15 @@ def test_login_cancelled_exit_4(store, capsys, monkeypatch):
     code, out = call_main(["login"], store, FakePortal(), capsys)
     assert code == 4
     assert out.err.startswith("ERROR login_cancelled")
+
+
+def test_install_skill_renders_paths(tmp_path):
+    import sys
+    path = sdge_cli.install_skill(tmp_path / "sdge-usage")
+    text = path.read_text()
+    assert path == tmp_path / "sdge-usage" / "SKILL.md"
+    assert sys.executable in text
+    assert str(sdge_cli.CLI_PATH) in text
+    assert sdge_cli.CLI_PATH.is_absolute()
+    assert "{{" not in text
+    assert text.startswith("---\nname: sdge-usage\n")

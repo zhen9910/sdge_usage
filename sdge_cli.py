@@ -28,6 +28,9 @@ from sdge_usage import get_charging_recommendation, iter_rows_csv_stream, parse_
 from usage_store import UsageStore
 
 DB_PATH = Path(__file__).parent / "data" / "usage.db"
+CLI_PATH = Path(__file__).resolve()
+SKILL_TEMPLATE = CLI_PATH.parent / "skill" / "SKILL.md.template"
+SKILL_DEST = Path.home() / ".claude" / "skills" / "sdge-usage"
 
 EXIT_OK, EXIT_BAD_INPUT, EXIT_SESSION, EXIT_PORTAL, EXIT_LOGIN = 0, 1, 2, 3, 4
 
@@ -270,7 +273,14 @@ def _fail(code: int, kind: str, error: Exception) -> int:
 
 
 def install_skill(dest_dir: Path | None = None) -> Path:
-    raise NotImplementedError  # Task 7
+    """Render skill/SKILL.md.template with this machine's paths into dest_dir/SKILL.md."""
+    dest_dir = Path(dest_dir) if dest_dir else SKILL_DEST
+    text = SKILL_TEMPLATE.read_text()
+    text = text.replace("{{PYTHON}}", sys.executable).replace("{{CLI}}", str(CLI_PATH))
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    path = dest_dir / "SKILL.md"
+    path.write_text(text)
+    return path
 
 
 if __name__ == "__main__":
