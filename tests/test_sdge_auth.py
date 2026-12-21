@@ -174,6 +174,16 @@ class FakeLocator:
     def press_sequentially(self, value, delay=None, timeout=None):
         self.page.typed.append((self.selector, "type", value))
 
+    def is_checked(self, timeout=None):
+        if self.selector not in self.page.present:
+            raise PlaywrightTimeoutError("no such checkbox")
+        return False
+
+    def click(self, timeout=None):
+        if self.selector not in self.page.present:
+            raise PlaywrightTimeoutError("no such element")
+        self.page.typed.append((self.selector, "click", True))
+
 
 class FormPage:
     def __init__(self, present):
@@ -267,3 +277,17 @@ def test_autofill_respects_submit_false():
     page = SubmitPage(captcha_version="3")
     sdge_auth._autofill(page, "me@example.com", "secret", submit=False)
     assert page.clicked == []
+
+
+def test_autofill_ticks_remember_me_before_submitting():
+    page = SubmitPage(captcha_version="3")
+    page.present |= {"#rmbrmer", "label[for=rmbrmer]"}
+    sdge_auth._autofill(page, "me@example.com", "secret")
+    assert ("label[for=rmbrmer]", "click", True) in page.typed
+    assert page.clicked == ["#btnlogin"]
+
+
+def test_autofill_submits_even_without_remember_me_checkbox():
+    page = SubmitPage(captcha_version="3")  # no #rmbrmer on the page
+    sdge_auth._autofill(page, "me@example.com", "secret")
+    assert page.clicked == ["#btnlogin"]

@@ -46,6 +46,8 @@ _PASSWORD_FIELD = "#passwordx"
 _USERNAME_FALLBACK = "input[type=email], input[type=text][id*=user i] >> visible=true"
 _PASSWORD_FALLBACK = "input[type=password] >> visible=true"
 _LOGIN_BUTTON = "#btnlogin"
+_REMEMBER_ME = "#rmbrmer"
+_REMEMBER_ME_LABEL = "label[for=rmbrmer]"
 # SDGE sets this hidden field to "3" for invisible, score-based reCAPTCHA.
 _CAPTCHA_VERSION_JS = "() => document.getElementById('hdnEnabledCaptchaVersion')?.value ?? null"
 
@@ -137,6 +139,19 @@ def _type_into(page, selectors: tuple[str, str], value: str, wait_ms: int) -> bo
     return False
 
 
+def _tick_remember_me(page) -> None:
+    """Tick SDGE's "Remember me" box, hoping for a longer-lived session.
+
+    The real checkbox is styled away by MDL (Playwright reports it outside the
+    viewport), so click its label, as a person would.
+    """
+    try:
+        if not page.locator(_REMEMBER_ME).first.is_checked(timeout=2_000):
+            page.locator(_REMEMBER_ME_LABEL).first.click(timeout=2_000)
+    except PlaywrightError:
+        pass
+
+
 def _autofill(page, username: str, password: str, submit: bool = True) -> None:
     """Best-effort fill of the sign-in form, then submit once.
 
@@ -147,6 +162,8 @@ def _autofill(page, username: str, password: str, submit: bool = True) -> None:
     try:
         filled = _type_into(page, (_USERNAME_FIELD, _USERNAME_FALLBACK), username, 10_000)
         filled = filled and _type_into(page, (_PASSWORD_FIELD, _PASSWORD_FALLBACK), password, 3_000)
+        if filled:
+            _tick_remember_me(page)
         if submit and filled and page.evaluate(_CAPTCHA_VERSION_JS) == "3":
             page.click(_LOGIN_BUTTON, timeout=5_000)
     except PlaywrightError:
