@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Run the sdge-usage CLI. uv installs the Python dependencies declared at the
-# top of sdge_cli.py into a cached environment on first use.
+# top of src/sdge_cli.py into a cached environment on first use.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 if ! command -v uv >/dev/null 2>&1; then
     echo "ERROR uv_missing: 'uv' is not installed. Run install.sh from the sdge-usage repo, or: brew install uv" >&2
     exit 1
 fi
-exec uv run --quiet --script "$ROOT/sdge_cli.py" "$@"
+exec uv run --quiet --script "$ROOT/src/sdge_cli.py" "$@"

@@ -10,7 +10,7 @@ import os
 import shutil
 from pathlib import Path
 
-REPO_DIR = Path(__file__).resolve().parent
+REPO_DIR = Path(__file__).resolve().parent.parent  # repo root (this file is in src/)
 
 # Pre-plugin versions kept state next to the code.
 _LEGACY = {

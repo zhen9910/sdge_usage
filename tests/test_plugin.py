@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 SKILL_DIR = ROOT / "skills" / "sdge-usage"
 
 
@@ -24,7 +24,7 @@ def test_wrapper_script_runs_cli_with_uv():
 
 
 def test_cli_declares_inline_dependencies():
-    text = (ROOT / "sdge_cli.py").read_text()
+    text = (ROOT / "src" / "sdge_cli.py").read_text()
     block = re.search(r"# /// script\n(.*?)# ///", text, re.S)
     assert block, "missing PEP 723 block"
     for dep in ("openpyxl", "holidays", "playwright", "keyring"):
@@ -50,3 +50,9 @@ def test_install_script_ships_only_committed_files():
     text = (ROOT / "install.sh").read_text()
     assert "git -C \"$REPO\" archive HEAD" in text
     assert 'marketplace add "$REPO"' not in text
+
+
+def test_repo_layout_keeps_code_out_of_root():
+    assert not list(ROOT.glob("*.py")), "Python files belong in src/ or tests/"
+    assert (ROOT / "src" / "sdge_cli.py").exists()
+    assert "src/sdge_cli.py" in (SKILL_DIR / "scripts" / "sdge").read_text()

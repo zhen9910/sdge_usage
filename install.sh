@@ -5,7 +5,7 @@
 #
 # Steps (each is skipped when already done, so re-running is safe):
 #   1. check macOS, uv and a browser (Google Chrome, or Playwright's Chromium)
-#   2. build the Python environment (uv, from sdge_cli.py's inline metadata)
+#   2. build the Python environment (uv, from src/sdge_cli.py's inline metadata)
 #      and move state from older versions into ~/Library/Application Support/sdge-usage
 #   3. register this folder as a Claude Code marketplace and install the plugin
 #   4. optionally save SDGE credentials (Keychain) and sign in once
@@ -60,7 +60,7 @@ fi
 
 # ── 2. Python environment + state ────────────────────────────────────────────
 step "Preparing the Python environment (first run downloads dependencies)"
-STATUS="$("$WRAPPER" status)" || die "sdge_cli.py failed to start; output above."
+STATUS="$("$WRAPPER" status)" || die "src/sdge_cli.py failed to start; output above."
 ok "dependencies installed; state in ~/Library/Application Support/sdge-usage"
 
 # Older versions installed a generated personal skill with the same name.

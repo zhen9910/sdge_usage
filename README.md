@@ -51,7 +51,7 @@ SDGE publishes usage with a 1–2 day lag; the output says how far the data goes
 ## Manual file analysis (original CLI)
 
 ```bash
-python sdge_usage.py ./Electric_15_Minute_*.csv
+python src/sdge_usage.py ./Electric_15_Minute_*.csv
 ```
 
 ---

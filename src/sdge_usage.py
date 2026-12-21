@@ -251,7 +251,7 @@ def get_charging_recommendation(result: dict) -> dict:
 if __name__ == '__main__':
 
     if len(sys.argv) != 2:
-        print("Usage: python sdge_usage.py filename")
+        print("Usage: python src/sdge_usage.py filename")
         sys.exit(1)
 
     filename = sys.argv[1]

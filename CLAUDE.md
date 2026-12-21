@@ -19,20 +19,22 @@ pip install -r requirements.txt
 
 # Tests
 python -m pytest -q
-python -m pytest test_sdge_cli.py::test_fetches_only_missing_span -v
+python -m pytest tests/test_sdge_cli.py::test_fetches_only_missing_span -v
 
 # Skill CLI (skills/sdge-usage/scripts/sdge runs the same thing via `uv run --script`)
-python sdge_cli.py login [--save-credentials]        # headed Chrome sign-in; auto-submits with Keychain credentials
-python sdge_cli.py usage --cycle current|previous [--json]
-python sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
-python sdge_cli.py status
-python sdge_cli.py logout [--forget-credentials]
+python src/sdge_cli.py login [--save-credentials]        # headed Chrome sign-in; auto-submits with Keychain credentials
+python src/sdge_cli.py usage --cycle current|previous [--json]
+python src/sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
+python src/sdge_cli.py status
+python src/sdge_cli.py logout [--forget-credentials]
 
 # Original manual CLI (unchanged): analyse an exported file
-python sdge_usage.py ./data/Electric_15_Minute_<date-range>.csv
+python src/sdge_usage.py ./data/Electric_15_Minute_<date-range>.csv
 ```
 
 ## Architecture
+
+Code lives in `src/` (flat modules that import each other; `tests/conftest.py` puts `src/` on `sys.path`), tests in `tests/`.
 
 | Module | Responsibility |
 |---|---|
@@ -43,7 +45,7 @@ python sdge_usage.py ./data/Electric_15_Minute_<date-range>.csv
 | `sdge_auth.py` | The only owner of login state: `session.json` (cookies, 0600), `chrome-profile/` (persistent Chrome profile), Keychain service `sdge-usage`. `open_context()`, `save_cookies()`, `login()` (headed; types into `#usernamex`/`#passwordx`, clicks `#btnlogin` when `hdnEnabledCaptchaVersion` is `3`, at most once per 15 min (`login_state.json`), polls up to 300 s for `/portal/Dashboard`; SDGE's "unable to process your request" throttle page → `LoginRefused`), `SessionExpired`, `LoginCancelled`. |
 | `sdge_fetch.py` | `SdgePortal` context manager (headless): goes to `Usage/Index` (a redirect away → `SessionExpired`), `bill_end_labels()`, `download_csv(start, end)` via the Green Button dialog's From/To calendars. Raises `PortalChanged` when selectors stop matching. Saves refreshed cookies on a clean exit. |
 | `sdge_cli.py` | argparse entry point. `get_usage()` resolves the range, downloads only missing days (a day SDGE had no data for is retried at most every 6 h unless `--refresh`; a failed download covering only the last 3 days is reported as lag, not exit 3), summarises from the cache. |
-| `skills/sdge-usage/SKILL.md` | Plugin skill. Static: commands go through `<skill base directory>/scripts/sdge`, a bash wrapper that runs `uv run --script sdge_cli.py` (dependencies come from the PEP 723 block at the top of `sdge_cli.py`). |
+| `skills/sdge-usage/SKILL.md` | Plugin skill. Static: commands go through `<skill base directory>/scripts/sdge`, a bash wrapper that runs `uv run --script src/sdge_cli.py` (dependencies come from the PEP 723 block at the top of `src/sdge_cli.py`). |
 | `.claude-plugin/` | `plugin.json` + `marketplace.json` (the repo is its own marketplace). |
 | `install.sh` | Prerequisites, uv env, legacy-state migration, plugin install from a `git archive HEAD` export (Claude Code copies folder marketplaces wholesale, `.env` included), optional first sign-in. Always uninstalls/reinstalls the plugin, because `plugin update` keeps the cache when the version is unchanged. |
 
@@ -95,5 +97,5 @@ In the repo, `.env` and `data/evsmart.db` are unrelated legacy files; leave them
 
 - SDGE throttles repeated sign-ins; avoid running `login` repeatedly while testing. Sessions are reused and refreshed by every fetch, so logins should be rare.
 - SDGE login uses invisible reCAPTCHA v3, so `login()` submits the form once after filling it. Never automate a visible reCAPTCHA challenge or a two-factor code; those stay with the user. `login --save-credentials` prompts in the terminal, or with macOS `osascript` dialogs when there is no TTY (Claude Code `!` commands and the skill have no stdin).
-- When SDGE changes its portal, run `python sdge_cli.py usage --from ... --to ... --debug` (headed + Playwright Inspector pauses) and fix the selectors in `sdge_fetch.py` (or the autofill selectors in `sdge_auth.py`).
+- When SDGE changes its portal, run `python src/sdge_cli.py usage --from ... --to ... --debug` (headed + Playwright Inspector pauses) and fix the selectors in `sdge_fetch.py` (or the autofill selectors in `sdge_auth.py`).
 - After changing the skill or code, commit and re-run `./install.sh --skip-login` (it installs `HEAD`, not the working tree). Keep `skills/sdge-usage/SKILL.md` free of absolute paths (`test_plugin.py` checks).

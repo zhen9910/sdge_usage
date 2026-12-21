@@ -9,11 +9,11 @@
 # ///
 """Command-line entry point used by the sdge-usage Claude skill (and by hand).
 
-    python sdge_cli.py usage --cycle current [--json]
-    python sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
-    python sdge_cli.py login [--save-credentials]
-    python sdge_cli.py status
-    python sdge_cli.py logout [--forget-credentials]
+    python src/sdge_cli.py usage --cycle current [--json]
+    python src/sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
+    python src/sdge_cli.py login [--save-credentials]
+    python src/sdge_cli.py status
+    python src/sdge_cli.py logout [--forget-credentials]
 
 Exit codes: 0 ok · 1 bad input / unexpected error · 2 no session or session
 expired · 3 SDGE portal changed · 4 login cancelled or timed out.
