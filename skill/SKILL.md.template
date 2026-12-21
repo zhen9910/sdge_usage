@@ -35,7 +35,7 @@ Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, ro
 
 Login notes:
 - The sign-in window pre-fills the username and password if they are saved in the Keychain. The user always ticks the reCAPTCHA and signs in themselves. Never try to automate that step.
-- If `status` shows `Credentials: not saved`, mention once that they can save them for auto-fill by typing `! "{{PYTHON}}" "{{CLI}}" login --save-credentials` (it prompts for the password, so you can't run it for them).
+- If `status` shows `Credentials: not saved`, offer once to save them for auto-fill. If the user agrees, run `login --save-credentials` (Bash timeout 360000 ms): macOS dialogs ask for the username and password (stored in the Keychain, never seen by you), then the sign-in window opens.
 
 ## 3. Answer
 
