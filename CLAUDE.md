@@ -4,134 +4,64 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-SDGE Usage is a local web dashboard for solar + EV owners on SDGE's EV-TOU-5 rate plan. It automatically fetches the current billing period's electricity usage from SDGE, identifies which rate period has solar surplus (negative net kWh), and recommends — or directly schedules — when to charge an EV. Negative kWh values represent net solar export (you produced more than you consumed in that period).
+SDGE Usage answers questions about a solar + EV household's electricity usage on SDGE's EV-TOU-5 rate plan. It is used mainly through a personal Claude Code skill (`sdge-usage`): the user asks "what's my usage this billing cycle?" or "usage from Nov 1 to Nov 15", and Claude runs `sdge_cli.py`, which returns net kWh per TOU period plus an EV charging recommendation. Negative kWh = net solar export (more produced than consumed in that period).
+
+Data comes from SDGE's portal (myenergycenter.com) through Playwright, using a saved browser session. It is cached locally in SQLite, so only missing days are downloaded.
 
 ## Commands
 
 ```bash
-# Run tests
-python -m pytest sdge_usage_test.py -v
+# Install
+pip install -r requirements.txt
+playwright install chromium            # fallback if Google Chrome isn't installed
 
-# Run a single test
-python -m pytest sdge_usage_test.py::UnitTest::test_1 -v
+# Tests
+python -m pytest -q
+python -m pytest test_sdge_cli.py::test_fetches_only_missing_span -v
 
-# Run the Flask web app (dev server at http://127.0.0.1:5000)
-python app.py
+# Skill CLI
+python sdge_cli.py install-skill                     # writes ~/.claude/skills/sdge-usage/SKILL.md
+python sdge_cli.py login [--save-credentials]        # headed Chrome sign-in (reCAPTCHA is manual)
+python sdge_cli.py usage --cycle current|previous [--json]
+python sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
+python sdge_cli.py status
+python sdge_cli.py logout [--forget-credentials]
 
-# Fetch current billing data and update cache (also used by cron)
-python fetch_usage.py
-# Debug mode (headed browser + Playwright Inspector pauses):
-python fetch_usage.py --debug
-
-# One-time Tesla setup
-python save_tesla_session.py
-
-# Run the CLI directly
-python sdge_usage.py ./data/Electric_15_Minute_<date-range>.xlsx
-
-# Install dependencies
-pip install openpyxl holidays flask playwright teslapy
+# Original manual CLI (unchanged): analyse an exported file
+python sdge_usage.py ./data/Electric_15_Minute_<date-range>.csv
 ```
 
 ## Architecture
 
-### Core Logic (`sdge_usage.py`)
+| Module | Responsibility |
+|---|---|
+| `sdge_usage.py` | Core TOU logic. `get_time_periods(date, time)`, `process(rows)` (file totals, used by its own CLI), `parse_readings(rows) -> (meter, [(datetime, kwh)])`, `summarize(readings)` (totals + `daily`), `get_charging_recommendation(summary)`. |
+| `billing.py` | Pure date logic: `infer_bill_end_dates(labels, today)` (chart labels like "Dec 11" → dates, handles year rollover and Feb 29), `cycle_range(bill_ends, "current"/"previous", today)`, `bill_ends_stale(...)` (> 33 days since last bill end). |
+| `usage_store.py` | `UsageStore` (SQLite at `data/usage.db`): `readings`, `bill_ends`, `fetch_attempts`. A day counts as complete once it has a 23:xx reading. |
+| `sdge_auth.py` | The only owner of login state: `.sdge_session.json` (cookies, 0600), `.sdge_profile/` (persistent Chrome profile), Keychain service `sdge-usage`. `open_context()`, `save_cookies()`, `login()` (headed; autofills, waits up to 300 s for `/portal/Dashboard/**`), `SessionExpired`, `LoginCancelled`. |
+| `sdge_fetch.py` | `SdgePortal` context manager (headless): goes to `Usage/Index` (a redirect away → `SessionExpired`), `bill_end_labels()`, `download_csv(start, end)` via the Green Button dialog's From/To calendars. Raises `PortalChanged` when selectors stop matching. Saves refreshed cookies on a clean exit. |
+| `sdge_cli.py` | argparse entry point. `get_usage()` resolves the range, downloads only missing days (a day SDGE had no data for is retried at most every 6 h unless `--refresh`), summarises from the cache. `install_skill()` renders the template. |
+| `skill/SKILL.md.template` | Skill instructions. `{{PYTHON}}` / `{{CLI}}` are replaced with absolute paths at install time, so the committed file has no user paths. |
 
-`get_time_periods(date, time)` — Maps a datetime to `"Super Off Peak"`, `"Off Peak"`, or `"On Peak"` using the SDGE EV-TOU-5 rate schedule (Python 3.10 `match/case`, requires `datetime` objects not strings).
+### Exit codes (the skill depends on these)
 
-`process(rows)` — Two-pass row processor: pass 1 extracts metadata (`Meter Number`, `Reading Start`, `Reading End`, `Total Usage`), pass 2 accumulates kWh per TOU period by matching rows where `row[0]` equals the meter number. Returns a result dict; raises `ValueError` if meter number is missing.
+`0` ok · `1` bad input / unexpected · `2` no session or expired → Claude runs `login` then retries · `3` portal changed · `4` login cancelled/timed out. Errors go to stderr as `ERROR <kind>: <message>`.
 
-`get_charging_recommendation(result)` — Takes the output of `process()` and returns the best TOU period for EV charging based on which period has solar surplus (negative kWh). Returns `{recommended_period, charge_start, charge_end, surplus_kwh, reason}`.
-
-`iter_rows_csv` / `iter_rows_xlsx` — File-path variants for CLI use.
-`iter_rows_csv_stream` / `iter_rows_xlsx_stream` — Stream variants for Flask upload use.
-
-### SDGE Auth (`sdge_auth.py`)
-
-Single source of truth for SDGE session management. Owns `.sdge_session.json`. No other file reads or writes the session file directly.
-
-- `start_sdge_login()` — opens a headed Playwright browser for the user to log in manually (handles reCAPTCHA); blocks up to 120 s; saves cookies on success
-- `load_session_cookies()` — returns saved cookies; raises `FileNotFoundError` if no session
-- `session_exists()` / `clear_session()` — session state helpers
-
-Sessions last ~30 days. When expired, re-run the connect flow from the web app (`/connect`).
-
-### SDGE Fetch (`fetch_usage.py`)
-
-`fetch_current_billing_csv(debug=False)` — loads saved session cookies, navigates to `Usage/Index` headlessly, reads the last x-axis date label from the Month bar chart to derive the current billing period start, opens the Green Button Download dialog, sets From/To dates, downloads the CSV, returns raw bytes.
-
-`save_current_billing_data()` — calls `fetch_current_billing_csv()`, runs `process()`, adds `fetched_at` timestamp, writes to `data/current.json`. This is what the `/fetch` route and the cron job call.
-
-Pass `--debug` to launch with a headed browser and Playwright Inspector pauses for selector inspection after a portal update.
-
-### Tesla Integration (`tesla_charge.py`)
-
-Uses `teslapy` (unofficial Tesla Owner API). Command key is `SET_SCHEDULED_CHARGING` — verify with:
-```bash
-python -c "import teslapy; print([k for k in teslapy.COMMANDS if 'CHARG' in k.upper()])"
-```
-
-- `apply_charge_schedule(charge_start_hour, charge_end_hour)` — wakes the vehicle and sets scheduled charging. Returns `{success, vehicle, scheduled_time, error}`. `charge_end_hour` is informational only; the API schedules a start time, not a range.
-- `tesla_session_exists()` — checks for `.tesla_session.json`
-
-One-time setup: `python save_tesla_session.py` (teslapy OAuth browser flow; saves email + token to `.tesla_session.json`).
-
-### Web App (`app.py`)
-
-Multi-route Flask app. Smart routing at `GET /` based on session and cache state.
-
-| Route | Method | Purpose |
-|---|---|---|
-| `GET /` | GET | No cache + no session → `/connect`; no cache + session → `/fetch`; cache exists → `dashboard.html` |
-| `GET /connect` | GET | First-run SDGE setup page |
-| `POST /connect-sdge` | POST | Triggers `start_sdge_login()` (opens browser); success → `/fetch`; timeout → flash + `/connect` |
-| `GET /disconnect-sdge` | GET | Clears session + cache, redirects to `/connect` |
-| `GET /fetch` or `POST /fetch` | GET/POST | Calls `save_current_billing_data()`, updates cache, redirects to `/` |
-| `POST /schedule-tesla` | POST | Loads cache, calls `apply_charge_schedule()`, flashes result, redirects to `/` |
-| `GET /upload` or `POST /upload` | GET/POST | Manual file upload fallback |
-
-Key helpers: `_load_cache()` reads `data/current.json` or returns `None`; `_staleness(result)` returns `(is_stale: bool, hours: int)` — stale when older than 48 h.
-
-Lazy imports inside `/fetch` and `/schedule-tesla` handlers avoid Playwright/teslapy startup cost on every request.
-
-### Templates
-
-- `templates/connect.html` — first-run page; "Connect SDGE Account" button posts to `/connect-sdge`
-- `templates/dashboard.html` — main view: billing period header, per-period kWh table (green if negative/surplus, red if positive/deficit), charging recommendation card, action buttons
-- `templates/index.html` — manual upload form (used only by `/upload`)
-- `templates/result.html` — upload result view
-
-### Data Flow
+### Data flow
 
 ```
-cron (6 AM daily) or POST /fetch
-        │
-        ▼
-fetch_usage.save_current_billing_data()
-        │
-        ├── fetch_current_billing_csv()  ← Playwright headless + SDGE portal
-        ├── process()                    ← sdge_usage.py
-        └── writes data/current.json
-                │
-                ▼
-        GET /  reads data/current.json
-        get_charging_recommendation()
-        renders dashboard.html
-                │
-                ▼ (user clicks "Schedule Tesla Now")
-        POST /schedule-tesla
-        tesla_charge.apply_charge_schedule()
+Claude (skill) → sdge_cli.py usage --cycle current --json
+   ├─ range: cached bill ends, or SdgePortal.bill_end_labels() if stale
+   ├─ missing days? → SdgePortal.download_csv(min, max) → parse_readings → UsageStore
+   └─ summarize(store.readings) + get_charging_recommendation → JSON
+exit 2 → Claude announces a sign-in window → sdge_cli.py login → retry
 ```
 
 ## Input File Format
 
-SDGE 15-minute interval usage export. Each data row has at least 7 columns:
-- `row[0]` — meter number (or metadata key like `"Meter Number"`, `"Reading Start"`)
-- `row[1]` — date string `"M/DD/YYYY"` (data rows) or metadata value
-- `row[2]` — time string `"H:MM AM/PM"`
-- `row[6]` — kWh value (net usage, can be negative for solar export)
-
-The file has a UTF-8 BOM (`utf-8-sig`) and leading zeros on the meter number are stripped before matching.
+SDGE 15-minute interval export (Green Button CSV, UTF-8 BOM) or XLSX:
+- metadata rows: `row[0]` is `Meter Number`, `Reading Start`, `Reading End`, `Total Usage`
+- data rows: `row[0]` meter number (leading zeros stripped before matching), `row[1]` `M/DD/YYYY`, `row[2]` `H:MM AM/PM`, `row[6]` net kWh (negative = export)
 
 ## EV-TOU-5 TOU Schedule
 
@@ -144,28 +74,16 @@ The file has a UTF-8 BOM (`utf-8-sig`) and leading zeros on the meter number are
 | 4 PM – 9 PM | On-Peak | On-Peak |
 | 9 PM – 12 AM | Off-Peak | Off-Peak |
 
-The `holidays` library (`holidays.US()`) determines US federal holidays. Python 3.10+ is required for `match/case`.
-
-## Dependencies
-
-No `requirements.txt`. Required packages:
-- `openpyxl` — read XLSX exports
-- `holidays` — US holiday detection
-- `flask` — web interface
-- `playwright` — SDGE login (headed, one-time) and data fetch (headless, recurring)
-- `teslapy` — Tesla Owner API
+Holidays come from `holidays.US()`. Python 3.10+ is required (`match/case`).
 
 ## Key Files (gitignored, never commit)
 
-- `.sdge_session.json` — SDGE browser session cookies (~30 day lifetime)
-- `.tesla_session.json` — Tesla OAuth token + email
-- `data/current.json` — cached billing period result with `fetched_at` timestamp
-- `logs/fetch.log` — cron job output
+- `.sdge_session.json`: SDGE cookies
+- `.sdge_profile/`: persistent Chrome profile
+- `data/usage.db`: readings cache (`data/evsmart.db` is unrelated legacy data; leave it alone)
 
 ## Key Details
 
-- SDGE login is reCAPTCHA-protected. Playwright is used in headed mode so the user logs in manually; subsequent fetches reuse the saved session headlessly.
-- Total validation uses `math.isclose(..., rel_tol=1e-6)` to confirm categorized kWh sums match the reported total.
-- The dashboard shows a staleness warning if `data/current.json` is older than 48 hours.
-- `fetch_usage.py --debug` launches a headed browser with `page.pause()` at key steps — use this when SDGE updates their portal and selectors break.
-- Recommended cron for automatic daily refresh: `0 6 * * * cd /path/to/sdge_usage && python fetch_usage.py >> logs/fetch.log 2>&1`
+- SDGE login is reCAPTCHA-protected. Never automate the reCAPTCHA; `login()` only pre-fills username and password.
+- When SDGE changes its portal, run `python sdge_cli.py usage --from ... --to ... --debug` (headed + Playwright Inspector pauses) and fix the selectors in `sdge_fetch.py` (or the autofill selectors in `sdge_auth.py`).
+- After changing `skill/SKILL.md.template`, re-run `python sdge_cli.py install-skill`.
