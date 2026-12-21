@@ -12,30 +12,38 @@ Claude runs a local CLI that downloads your 15-minute interval data from SDGE, c
 
 ---
 
-## Setup
+## Install (new Mac, from scratch)
 
-Requirements: Python 3.10+, Google Chrome (recommended), an SDGE account.
+Requirements: macOS, [Claude Code](https://claude.com/claude-code), Google Chrome (recommended), an SDGE account. The installer offers to install `uv` with Homebrew if it's missing.
 
 ```bash
-pip install -r requirements.txt
-playwright install chromium                    # fallback if Chrome isn't installed
-python sdge_cli.py install-skill               # installs ~/.claude/skills/sdge-usage
-python sdge_cli.py login --save-credentials    # one-time: saves username/password in the macOS Keychain
+git clone https://github.com/zhen9910/sdge_usage
+cd sdge_usage
+./install.sh
 ```
 
-`login` opens a Chrome window, fills in your saved details and signs in; the window closes by itself. If SDGE asks for a two-factor code or shows a reCAPTCHA challenge, complete it in that window.
+`install.sh`:
+1. checks macOS, `uv`, Claude Code and a browser (offers Playwright's Chromium if Chrome is missing)
+2. builds the Python environment with `uv` (dependencies are declared inside `sdge_cli.py`)
+3. installs the **sdge-usage** Claude Code plugin from a clean export of the committed files
+4. offers to save your SDGE username/password in the macOS Keychain and sign in once
+
+Re-running it is safe. Update with `git pull && ./install.sh`. Uninstall with
+`claude plugin uninstall sdge-usage@sdge-usage && claude plugin marketplace remove sdge-usage`.
+
+Your session, browser profile and usage cache live in `~/Library/Application Support/sdge-usage/` (override with `SDGE_USAGE_HOME`), so reinstalling or updating keeps them.
 
 ## Using it
 
-In Claude Code (any folder), just ask. When your SDGE session expires, Claude opens the sign-in window, which signs in by itself, and carries on.
+In Claude Code (any folder), just ask. When your SDGE session expires, Claude opens the sign-in window, which signs in by itself with your saved credentials, and carries on. SDGE limits repeated sign-ins; if it says it is "unable to process your request", wait 30+ minutes.
 
-You can also run the CLI yourself:
+You can also run the CLI yourself through the plugin's wrapper:
 
 ```bash
-python sdge_cli.py usage --cycle current
-python sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 --json
-python sdge_cli.py status
-python sdge_cli.py logout [--forget-credentials]
+skills/sdge-usage/scripts/sdge usage --cycle current
+skills/sdge-usage/scripts/sdge usage --from 2026-11-01 --to 2026-11-15 --json
+skills/sdge-usage/scripts/sdge status
+skills/sdge-usage/scripts/sdge logout [--forget-credentials]
 ```
 
 SDGE publishes usage with a 1–2 day lag; the output says how far the data goes.
@@ -49,6 +57,12 @@ python sdge_usage.py ./Electric_15_Minute_*.csv
 ---
 
 ## Release Notes
+
+### v0.8.0 (2026-12-20)
+- **Claude Code plugin** — `.claude-plugin/` manifests, `skills/sdge-usage/` with a `uv` wrapper; replaces `install-skill`
+- **`install.sh`** — from-scratch setup: prerequisites, Python env, plugin install, first sign-in
+- **Per-user state** — session, profile and cache moved to `~/Library/Application Support/sdge-usage/` (migrated automatically)
+- **Auto sign-in** — fills and submits the SDGE form (invisible reCAPTCHA v3), detects SDGE's sign-in throttling
 
 ### v0.7.0 (2026-12-20)
 - **Claude skill** — `sdge-usage` skill + `sdge_cli.py`; ask Claude for a billing cycle or any date range

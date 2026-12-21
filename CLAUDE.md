@@ -11,16 +11,17 @@ Data comes from SDGE's portal (myenergycenter.com) through Playwright, using a s
 ## Commands
 
 ```bash
-# Install
+# Install as a Claude Code plugin (end users; see README)
+./install.sh [--skip-login]
+
+# Dev environment for tests
 pip install -r requirements.txt
-playwright install chromium            # fallback if Google Chrome isn't installed
 
 # Tests
 python -m pytest -q
 python -m pytest test_sdge_cli.py::test_fetches_only_missing_span -v
 
-# Skill CLI
-python sdge_cli.py install-skill                     # writes ~/.claude/skills/sdge-usage/SKILL.md
+# Skill CLI (skills/sdge-usage/scripts/sdge runs the same thing via `uv run --script`)
 python sdge_cli.py login [--save-credentials]        # headed Chrome sign-in (reCAPTCHA is manual)
 python sdge_cli.py usage --cycle current|previous [--json]
 python sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
@@ -37,11 +38,14 @@ python sdge_usage.py ./data/Electric_15_Minute_<date-range>.csv
 |---|---|
 | `sdge_usage.py` | Core TOU logic. `get_time_periods(date, time)`, `process(rows)` (file totals, used by its own CLI), `parse_readings(rows) -> (meter, [(datetime, kwh)])`, `summarize(readings)` (totals + `daily`), `get_charging_recommendation(summary)`. |
 | `billing.py` | Pure date logic: `infer_bill_end_dates(labels, today)` (chart labels like "Dec 11" → dates, handles year rollover and Feb 29), `cycle_range(bill_ends, "current"/"previous", today)`, `bill_ends_stale(...)` (re-read the chart from day 27 after the last bill end, at most every 12 h). |
-| `usage_store.py` | `UsageStore` (SQLite at `data/usage.db`): `readings`, `bill_ends`, `fetch_attempts`. A day counts as complete once it has a 23:xx reading. Duplicate timestamps in one batch (DST fall-back hour) are summed. |
-| `sdge_auth.py` | The only owner of login state: `.sdge_session.json` (cookies, 0600), `.sdge_profile/` (persistent Chrome profile), Keychain service `sdge-usage`. `open_context()`, `save_cookies()`, `login()` (headed; types into `#usernamex`/`#passwordx`, clicks `#btnlogin` when `hdnEnabledCaptchaVersion` is `3`, at most once per 15 min (`.sdge_login_state.json`), polls up to 300 s for `/portal/Dashboard`; SDGE's "unable to process your request" throttle page → `LoginRefused`), `SessionExpired`, `LoginCancelled`. |
+| `sdge_paths.py` | Per-user state folder: `app_home()` (`~/Library/Application Support/sdge-usage`, or `$SDGE_USAGE_HOME`), `state_paths()`, `migrate_legacy_state()` (moves pre-plugin files from the repo; never overwrites). |
+| `usage_store.py` | `UsageStore` (SQLite `usage.db` in the state folder): `readings`, `bill_ends`, `fetch_attempts`. A day counts as complete once it has a 23:xx reading. Duplicate timestamps in one batch (DST fall-back hour) are summed. |
+| `sdge_auth.py` | The only owner of login state: `session.json` (cookies, 0600), `chrome-profile/` (persistent Chrome profile), Keychain service `sdge-usage`. `open_context()`, `save_cookies()`, `login()` (headed; types into `#usernamex`/`#passwordx`, clicks `#btnlogin` when `hdnEnabledCaptchaVersion` is `3`, at most once per 15 min (`login_state.json`), polls up to 300 s for `/portal/Dashboard`; SDGE's "unable to process your request" throttle page → `LoginRefused`), `SessionExpired`, `LoginCancelled`. |
 | `sdge_fetch.py` | `SdgePortal` context manager (headless): goes to `Usage/Index` (a redirect away → `SessionExpired`), `bill_end_labels()`, `download_csv(start, end)` via the Green Button dialog's From/To calendars. Raises `PortalChanged` when selectors stop matching. Saves refreshed cookies on a clean exit. |
 | `sdge_cli.py` | argparse entry point. `get_usage()` resolves the range, downloads only missing days (a day SDGE had no data for is retried at most every 6 h unless `--refresh`; a failed download covering only the last 3 days is reported as lag, not exit 3), summarises from the cache. `install_skill()` renders the template. |
-| `skill/SKILL.md.template` | Skill instructions. `{{PYTHON}}` / `{{CLI}}` are replaced with absolute paths at install time, so the committed file has no user paths. |
+| `skills/sdge-usage/SKILL.md` | Plugin skill. Static: commands go through `<skill base directory>/scripts/sdge`, a bash wrapper that runs `uv run --script sdge_cli.py` (dependencies come from the PEP 723 block at the top of `sdge_cli.py`). |
+| `.claude-plugin/` | `plugin.json` + `marketplace.json` (the repo is its own marketplace). |
+| `install.sh` | Prerequisites, uv env, legacy-state migration, plugin install from a `git archive HEAD` export (Claude Code copies folder marketplaces wholesale, `.env` included), optional first sign-in. Always uninstalls/reinstalls the plugin, because `plugin update` keeps the cache when the version is unchanged. |
 
 ### Exit codes (the skill depends on these)
 
@@ -78,14 +82,18 @@ Holidays come from `holidays.US()`. Python 3.10+ is required (`match/case`).
 
 ## Key Files (gitignored, never commit)
 
-- `.sdge_session.json`: SDGE cookies
-- `.sdge_profile/`: persistent Chrome profile
-- `.sdge_login_state.json`: time of the last automatic sign-in submit (cooldown)
-- `data/usage.db`: readings cache (`data/evsmart.db` is unrelated legacy data; leave it alone)
+State lives in `~/Library/Application Support/sdge-usage/` (not in the repo):
+- `session.json`: SDGE cookies
+- `chrome-profile/`: persistent Chrome profile
+- `login_state.json`: time of the last automatic sign-in submit (cooldown)
+- `usage.db`: readings cache
+- `plugin-source/`: the export `install.sh` installs the plugin from
+
+In the repo, `.env` and `data/evsmart.db` are unrelated legacy files; leave them alone and never ship them.
 
 ## Key Details
 
 - SDGE throttles repeated sign-ins; avoid running `login` repeatedly while testing. Sessions are reused and refreshed by every fetch, so logins should be rare.
 - SDGE login uses invisible reCAPTCHA v3, so `login()` submits the form once after filling it. Never automate a visible reCAPTCHA challenge or a two-factor code; those stay with the user. `login --save-credentials` prompts in the terminal, or with macOS `osascript` dialogs when there is no TTY (Claude Code `!` commands and the skill have no stdin).
 - When SDGE changes its portal, run `python sdge_cli.py usage --from ... --to ... --debug` (headed + Playwright Inspector pauses) and fix the selectors in `sdge_fetch.py` (or the autofill selectors in `sdge_auth.py`).
-- After changing `skill/SKILL.md.template`, re-run `python sdge_cli.py install-skill`.
+- After changing the skill or code, commit and re-run `./install.sh --skip-login` (it installs `HEAD`, not the working tree). Keep `skills/sdge-usage/SKILL.md` free of absolute paths (`test_plugin.py` checks).
