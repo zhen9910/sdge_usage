@@ -15,7 +15,10 @@ State it owns (all gitignored / local):
 import json
 import os
 import shutil
+import time
+from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 import keyring
 from keyring.errors import PasswordDeleteError
@@ -26,8 +29,13 @@ from playwright.sync_api import sync_playwright
 BASE_URL = "https://myenergycenter.com/portal"
 SESSION_FILE = Path(__file__).parent / ".sdge_session.json"
 PROFILE_DIR = Path(__file__).parent / ".sdge_profile"
+LOGIN_STATE_FILE = Path(__file__).parent / ".sdge_login_state.json"
 LOGIN_TIMEOUT_S = 300
 KEYCHAIN_SERVICE = "sdge-usage"
+# SDGE throttles repeated sign-ins ("Sorry. We are unable to process your
+# request at this time."). Auto-submit at most once per cooldown.
+SUBMIT_COOLDOWN = timedelta(minutes=15)
+_THROTTLE_TEXT = "unable to process your request"
 
 # SDGE's sign-in form (PreLogin/Validate). The page also has hidden inputs such
 # as #hdUserId, so generic fallbacks must be restricted to visible fields.
@@ -46,6 +54,10 @@ class SessionExpired(Exception):
 
 class LoginCancelled(Exception):
     """The interactive login timed out or its window was closed."""
+
+
+class LoginRefused(LoginCancelled):
+    """SDGE refused the sign-in, typically because of too many recent attempts."""
 
 
 # ── Browser context ──────────────────────────────────────────────────────────
@@ -118,7 +130,7 @@ def _type_into(page, selectors: tuple[str, str], value: str, wait_ms: int) -> bo
     return False
 
 
-def _autofill(page, username: str, password: str) -> None:
+def _autofill(page, username: str, password: str, submit: bool = True) -> None:
     """Best-effort fill of the sign-in form, then submit once.
 
     Submits only when the page uses invisible reCAPTCHA v3 (nothing for the
@@ -128,18 +140,52 @@ def _autofill(page, username: str, password: str) -> None:
     try:
         filled = _type_into(page, (_USERNAME_FIELD, _USERNAME_FALLBACK), username, 10_000)
         filled = filled and _type_into(page, (_PASSWORD_FIELD, _PASSWORD_FALLBACK), password, 3_000)
-        if filled and page.evaluate(_CAPTCHA_VERSION_JS) == "3":
+        if submit and filled and page.evaluate(_CAPTCHA_VERSION_JS) == "3":
             page.click(_LOGIN_BUTTON, timeout=5_000)
     except PlaywrightError:
         pass
 
 
-def login(timeout_s: int = LOGIN_TIMEOUT_S) -> None:
-    """Open a Chrome window on the SDGE sign-in page and wait for the user.
+def _submit_allowed(now: datetime) -> bool:
+    try:
+        last = datetime.fromisoformat(json.loads(LOGIN_STATE_FILE.read_text())["last_submit"])
+    except (FileNotFoundError, KeyError, ValueError):
+        return True
+    return now - last >= SUBMIT_COOLDOWN
 
-    Returns once the browser reaches the portal Dashboard (cookies saved).
+
+def _record_submit(now: datetime) -> None:
+    LOGIN_STATE_FILE.write_text(json.dumps({"last_submit": now.isoformat()}))
+
+
+def _on_dashboard(page) -> bool:
+    return urlparse(page.url).path.startswith("/portal/Dashboard")
+
+
+def _wait_for_dashboard(page, timeout_s: int) -> None:
+    """Poll once a second until the Dashboard URL appears (no waiting for its
+    slow "load" event), SDGE shows its refusal message, or time runs out."""
+    deadline = time.monotonic() + timeout_s
+    while not _on_dashboard(page):
+        if page.get_by_text(_THROTTLE_TEXT).count():
+            raise LoginRefused(
+                "SDGE says it is 'unable to process your request' — it limits repeated "
+                "sign-ins. Wait at least 30 minutes before trying again."
+            )
+        if time.monotonic() >= deadline:
+            raise LoginCancelled(f"Login timed out after {timeout_s} s")
+        page.wait_for_timeout(1000)
+
+
+def login(timeout_s: int = LOGIN_TIMEOUT_S) -> None:
+    """Open a Chrome window on the SDGE sign-in page and sign in.
+
+    With Keychain credentials the form is filled and submitted (at most once
+    per SUBMIT_COOLDOWN); otherwise the user signs in. Returns once the browser
+    reaches the portal Dashboard (cookies saved).
 
     Raises:
+        LoginRefused: SDGE showed its "unable to process your request" message.
         LoginCancelled: timed out, or the user closed the window.
     """
     with sync_playwright() as p:
@@ -149,9 +195,13 @@ def login(timeout_s: int = LOGIN_TIMEOUT_S) -> None:
             page.goto(BASE_URL)
             page.wait_for_load_state("domcontentloaded")
             creds = load_credentials()
-            if creds and "/Dashboard" not in page.url:
-                _autofill(page, *creds)
-            page.wait_for_url(f"{BASE_URL}/Dashboard/**", timeout=timeout_s * 1000)
+            if creds and not _on_dashboard(page):
+                now = datetime.now()
+                submit = _submit_allowed(now)
+                _autofill(page, *creds, submit=submit)
+                if submit:
+                    _record_submit(now)
+            _wait_for_dashboard(page, timeout_s)
             save_cookies(context)
         except PlaywrightTimeoutError:
             raise LoginCancelled(f"Login timed out after {timeout_s} s") from None

@@ -21,21 +21,45 @@ class FakeKeyring:
         self.store.pop((service, key), None)
 
 
+DASHBOARD = "https://myenergycenter.com/portal/Dashboard/index"
+
+
+class FakeTextMatch:
+    def __init__(self, n):
+        self.n = n
+
+    def count(self):
+        return self.n
+
+
 class FakePage:
-    def __init__(self, wait_error=None):
+    """Login page that reaches the Dashboard after `reach_after` one-second ticks."""
+
+    def __init__(self, wait_error=None, reach_after=1, throttled=False):
         self.wait_error = wait_error
-        self.url = "https://example.test/login"
+        self.reach_after = reach_after
+        self.throttled = throttled
+        self.url = "https://myenergycenter.com/portal/PreLogin/Validate"
         self.visited = []
+        self.ticks = 0
 
     def goto(self, url):
         self.visited.append(url)
+        self.url = "https://myenergycenter.com/portal/PreLogin/Validate"
+        self.ticks = 0
 
     def wait_for_load_state(self, *args, **kwargs):
         pass
 
-    def wait_for_url(self, pattern, timeout):
+    def wait_for_timeout(self, ms):
         if self.wait_error:
             raise self.wait_error
+        self.ticks += 1
+        if self.reach_after is not None and self.ticks >= self.reach_after:
+            self.url = DASHBOARD
+
+    def get_by_text(self, text):
+        return FakeTextMatch(1 if self.throttled else 0)
 
 
 class FakeContext:
@@ -63,6 +87,7 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(sdge_auth, "SESSION_FILE", tmp_path / ".sdge_session.json")
     monkeypatch.setattr(sdge_auth, "PROFILE_DIR", tmp_path / ".sdge_profile")
     monkeypatch.setattr(sdge_auth, "keyring", FakeKeyring())
+    monkeypatch.setattr(sdge_auth, "LOGIN_STATE_FILE", tmp_path / ".sdge_login_state.json")
 
 
 def _fake_browser(monkeypatch, page):
@@ -97,9 +122,9 @@ def test_clear_session_removes_file_and_profile():
 
 
 def test_login_maps_timeout_to_cancelled(monkeypatch):
-    _fake_browser(monkeypatch, FakePage(wait_error=PlaywrightTimeoutError("Timeout 300000ms exceeded")))
+    _fake_browser(monkeypatch, FakePage(reach_after=None))
     with pytest.raises(sdge_auth.LoginCancelled, match="timed out"):
-        sdge_auth.login()
+        sdge_auth.login(timeout_s=0)
     assert not sdge_auth.SESSION_FILE.exists()
 
 
@@ -120,7 +145,7 @@ def test_login_autofills_saved_credentials(monkeypatch):
     page = FakePage()
     _fake_browser(monkeypatch, page)
     filled = []
-    monkeypatch.setattr(sdge_auth, "_autofill", lambda pg, u, p: filled.append((u, p)))
+    monkeypatch.setattr(sdge_auth, "_autofill", lambda pg, u, p, submit: filled.append((u, p)))
     sdge_auth.login()
     assert filled == []
     sdge_auth.save_credentials("me", "secret")
@@ -203,4 +228,42 @@ def test_autofill_does_not_submit_if_fields_missing():
     page = SubmitPage(captcha_version="3")
     page.present = {"#btnlogin"}
     sdge_auth._autofill(page, "me@example.com", "secret")
+    assert page.clicked == []
+
+
+def test_login_returns_as_soon_as_dashboard_url_appears(monkeypatch):
+    # No waiting for the Dashboard's slow "load" event.
+    page = FakePage(reach_after=2)
+    _fake_browser(monkeypatch, page)
+    sdge_auth.login()
+    assert page.ticks == 2
+
+
+def test_login_stops_when_sdge_refuses(monkeypatch):
+    _fake_browser(monkeypatch, FakePage(reach_after=None, throttled=True))
+    with pytest.raises(sdge_auth.LoginRefused, match="unable to process"):
+        sdge_auth.login()
+
+
+def test_login_refused_is_a_cancellation():
+    assert issubclass(sdge_auth.LoginRefused, sdge_auth.LoginCancelled)
+
+
+def test_auto_submit_has_15_minute_cooldown(monkeypatch):
+    from datetime import datetime, timedelta
+    submits = []
+    monkeypatch.setattr(sdge_auth, "_autofill", lambda pg, u, p, submit: submits.append(submit))
+    sdge_auth.save_credentials("me", "secret")
+    _fake_browser(monkeypatch, FakePage())
+    sdge_auth.login()
+    sdge_auth.login()
+    assert submits == [True, False]
+    sdge_auth.LOGIN_STATE_FILE.write_text(json.dumps({"last_submit": (datetime.now() - timedelta(minutes=16)).isoformat()}))
+    sdge_auth.login()
+    assert submits[-1] is True
+
+
+def test_autofill_respects_submit_false():
+    page = SubmitPage(captcha_version="3")
+    sdge_auth._autofill(page, "me@example.com", "secret", submit=False)
     assert page.clicked == []
