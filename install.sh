@@ -101,13 +101,14 @@ else
     ok "marketplace 'sdge-usage' added"
 fi
 
+# `plugin update` keeps the cached copy when the version number is unchanged,
+# so reinstall. The plugin keeps no state of its own (that lives in
+# ~/Library/Application Support/sdge-usage), so this loses nothing.
 if claude plugin list 2>/dev/null | grep -q "❯ $PLUGIN_ID$"; then
-    claude plugin update "$PLUGIN_ID" >/dev/null
-    ok "plugin $PLUGIN_ID updated"
-else
-    claude plugin install "$PLUGIN_ID" --scope user >/dev/null
-    ok "plugin $PLUGIN_ID installed"
+    claude plugin uninstall "$PLUGIN_ID" >/dev/null
 fi
+claude plugin install "$PLUGIN_ID" --scope user >/dev/null
+ok "plugin $PLUGIN_ID installed (commit $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo n/a))"
 
 # ── 4. SDGE sign-in ──────────────────────────────────────────────────────────
 if grep -q "^Session: *saved" <<<"$STATUS"; then
