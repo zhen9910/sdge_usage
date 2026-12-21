@@ -1,6 +1,6 @@
 import unittest
 import datetime
-from sdge_usage import get_time_periods, get_charging_recommendation
+from sdge_usage import get_time_periods, get_charging_recommendation, parse_readings, summarize
 
 date_format = "%m/%d/%Y"
 
@@ -77,6 +77,48 @@ class TestChargingRecommendation(unittest.TestCase):
         rec = get_charging_recommendation(result)
         self.assertEqual(rec["recommended_period"], "Super Off-Peak")
         self.assertEqual(rec["surplus_kwh"], 0.0)
+
+READINGS_ROWS = [
+    ["Name", "Test User", None, None, None, None, None],
+    ["Meter Number", "0012345", None, None, None, None, None],
+    ["Reading Start", "12/16/2026", None, None, None, None, None],
+    ["Reading End", "12/16/2026", None, None, None, None, None],
+    ["Total Usage", "1.0", None, None, None, None, None],
+    ["Meter Number", "Date", "Start Time", "Duration", "Consumption", "Generation", "Net"],
+    ["0012345", "12/16/2026", "11:00 AM", "15", "0", "1.5", "-1.5"],
+    ["0012345", "12/16/2026", "5:00 PM", "15", "2.0", "0", "2.0"],
+    ["0012345", "12/16/2026", "10:00 PM", "15", "0.5", "0", "0.5"],
+]
+
+
+class TestReadings(unittest.TestCase):
+    def test_parse_readings_strips_meter_zeros(self):
+        meter, readings = parse_readings(READINGS_ROWS)
+        self.assertEqual(meter, "12345")
+        self.assertEqual(len(readings), 3)
+        self.assertEqual(readings[0], (datetime.datetime(2026, 12, 16, 11, 0), -1.5))
+
+    def test_parse_readings_requires_meter(self):
+        with self.assertRaises(ValueError):
+            parse_readings([["foo", "bar", None, None, None, None, None]])
+
+    def test_summarize_buckets_by_period(self):
+        _, readings = parse_readings(READINGS_ROWS)
+        s = summarize(readings)
+        self.assertEqual(s["super_off_peak_kwh"], -1.5)
+        self.assertEqual(s["on_peak_kwh"], 2.0)
+        self.assertEqual(s["off_peak_kwh"], 0.5)
+        self.assertEqual(s["total_kwh"], 1.0)
+        self.assertEqual(len(s["daily"]), 1)
+        self.assertEqual(s["daily"][0]["date"], "2026-12-16")
+        self.assertEqual(s["daily"][0]["total_kwh"], 1.0)
+
+    def test_summarize_empty(self):
+        s = summarize([])
+        self.assertEqual(s["total_kwh"], 0.0)
+        self.assertEqual(s["super_off_peak_kwh"], 0.0)
+        self.assertEqual(s["daily"], [])
+
 
 if __name__ == '__main__':
     unittest.main()

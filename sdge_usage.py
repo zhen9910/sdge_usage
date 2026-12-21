@@ -135,6 +135,71 @@ def process(rows):
     }
 
 
+_PERIOD_KEYS = {
+    "Super Off Peak": "super_off_peak_kwh",
+    "Off Peak": "off_peak_kwh",
+    "On Peak": "on_peak_kwh",
+}
+
+
+def parse_readings(rows):
+    """Return (meter_number, [(interval_start, kwh), ...]) from export rows.
+
+    Uses the same meter detection as process(); raises ValueError when the
+    file has no Meter Number.
+    """
+    all_rows = list(rows)
+    meter_number = None
+    for row in all_rows:
+        key = str(row[0]).strip() if row[0] is not None else ""
+        if key == "Meter Number":
+            val = str(row[1]).strip() if row[1] is not None else ""
+            if val != "Date":
+                meter_number = val.lstrip("0") or val
+    if meter_number is None:
+        raise ValueError("Could not find Meter Number in file")
+
+    readings = []
+    for row in all_rows:
+        val = str(row[0]).strip().lstrip("0") if row[0] is not None else ""
+        if val == meter_number:
+            day = parse_date(row[1])
+            if isinstance(day, datetime.datetime):
+                day = day.date()
+            readings.append((datetime.datetime.combine(day, parse_time(row[2])), float(row[6])))
+    return meter_number, readings
+
+
+def _empty_totals() -> dict:
+    return {key: 0.0 for key in _PERIOD_KEYS.values()}
+
+
+def _rounded(totals: dict) -> dict:
+    out = {key: round(value, 4) for key, value in totals.items()}
+    out["total_kwh"] = round(sum(totals.values()), 4)
+    return out
+
+
+def summarize(readings) -> dict:
+    """Sum (interval_start, kwh) readings per EV-TOU-5 period, overall and per day.
+
+    The result can be passed straight to get_charging_recommendation().
+    """
+    totals = _empty_totals()
+    per_day: dict[datetime.date, dict] = {}
+    for ts, kwh in readings:
+        key = _PERIOD_KEYS[get_time_periods(ts, ts.time())]
+        totals[key] += kwh
+        per_day.setdefault(ts.date(), _empty_totals())[key] += kwh
+
+    result = _rounded(totals)
+    result["daily"] = [
+        {"date": day.isoformat(), **_rounded(day_totals)}
+        for day, day_totals in sorted(per_day.items())
+    ]
+    return result
+
+
 def get_charging_recommendation(result: dict) -> dict:
     """Return the best EV charging window based on solar surplus this period.
 
