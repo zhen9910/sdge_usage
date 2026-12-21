@@ -1,0 +1,277 @@
+"""Command-line entry point used by the sdge-usage Claude skill (and by hand).
+
+    python sdge_cli.py usage --cycle current [--json]
+    python sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
+    python sdge_cli.py login [--save-credentials]
+    python sdge_cli.py status
+    python sdge_cli.py logout [--forget-credentials]
+    python sdge_cli.py install-skill
+
+Exit codes: 0 ok · 1 bad input / unexpected error · 2 no session or session
+expired · 3 SDGE portal changed · 4 login cancelled or timed out.
+Errors are printed to stderr as "ERROR <kind>: <message>".
+"""
+
+import argparse
+import getpass
+import io
+import json
+import sys
+from contextlib import ExitStack
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Callable
+
+import sdge_auth
+from billing import bill_ends_stale, cycle_range, infer_bill_end_dates
+from sdge_usage import get_charging_recommendation, iter_rows_csv_stream, parse_readings, summarize
+from usage_store import UsageStore
+
+DB_PATH = Path(__file__).parent / "data" / "usage.db"
+
+EXIT_OK, EXIT_BAD_INPUT, EXIT_SESSION, EXIT_PORTAL, EXIT_LOGIN = 0, 1, 2, 3, 4
+
+_PERIOD_ROWS = (
+    ("Super Off-Peak", "super_off_peak_kwh"),
+    ("Off-Peak", "off_peak_kwh"),
+    ("On-Peak", "on_peak_kwh"),
+    ("Total", "total_kwh"),
+)
+
+
+# ── Orchestration ────────────────────────────────────────────────────────────
+
+def get_usage(
+    store: UsageStore,
+    start: date | None,
+    end: date | None,
+    cycle: str | None,
+    today: date,
+    now: datetime,
+    portal_factory: Callable,
+    refresh: bool = False,
+) -> dict:
+    """Answer a usage query from the cache, downloading only missing days."""
+    warnings: list[str] = []
+    source = "cache"
+
+    with ExitStack() as stack:
+        portal = None
+
+        def open_portal():
+            nonlocal portal
+            if portal is None:
+                portal = stack.enter_context(portal_factory())
+            return portal
+
+        # 1. Resolve the date range.
+        if cycle:
+            bill_ends = store.bill_ends()
+            if bill_ends_stale(bill_ends, today):
+                bill_ends = infer_bill_end_dates(open_portal().bill_end_labels(), today)
+                store.set_bill_ends(bill_ends)
+            start, end = cycle_range(bill_ends, cycle, today)
+        else:
+            if start is None or end is None:
+                raise ValueError("Give either --cycle or both --from and --to")
+            if start > end:
+                raise ValueError(f"--from {start} is after --to {end}")
+            if start > today:
+                raise ValueError(f"--from {start} is in the future")
+            if end > today:
+                warnings.append(f"End date {end} is in the future; clamped to today ({today}).")
+                end = today
+
+        # 2. Download days that are missing (today is never complete yet).
+        fetch_end = min(end, today - timedelta(days=1))
+        need = [
+            d for d in store.missing_days(start, fetch_end)
+            if refresh or not store.recently_attempted(d, now)
+        ]
+        if need:
+            csv_bytes = open_portal().download_csv(min(need), max(need))
+            try:
+                meter, readings = parse_readings(iter_rows_csv_stream(io.BytesIO(csv_bytes)))
+            except ValueError as e:
+                from sdge_fetch import PortalChanged  # noqa: PLC0415 (keeps Playwright import lazy)
+                raise PortalChanged(f"Downloaded file is not a usage CSV: {e}") from None
+            store.add_readings(meter, readings)
+            store.record_attempts(need, now)
+            source = "sdge"
+
+    # 3. Summarise from the cache.
+    still_missing = store.missing_days(start, end)
+    if still_missing:
+        warnings.append(
+            f"No complete data yet for {still_missing[0]} – {still_missing[-1]} "
+            "(SDGE usually publishes usage with a 1–2 day lag)."
+        )
+    readings = store.readings(start, end)
+    summary = summarize(readings)
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "meter_number": store.meter(),
+        "data_through": readings[-1][0].date().isoformat() if readings else None,
+        "source": source,
+        **summary,
+        "recommendation": get_charging_recommendation(summary),
+        "warnings": warnings,
+    }
+
+
+def _real_portal_factory(debug: bool) -> Callable:
+    def factory():
+        if not sdge_auth.session_exists():
+            raise sdge_auth.SessionExpired("No SDGE session yet; run `sdge_cli.py login`.")
+        from sdge_fetch import SdgePortal  # noqa: PLC0415
+        return SdgePortal(debug=debug)
+    return factory
+
+
+# ── Output ───────────────────────────────────────────────────────────────────
+
+def _print_usage_text(result: dict) -> None:
+    print(f"SDGE usage {result['start']} → {result['end']} (data through {result['data_through']}, meter {result['meter_number']})")
+    for label, key in _PERIOD_ROWS:
+        print(f"  {label:<15} {result[key]:>10.1f} kWh")
+    print("  (negative = net solar export)")
+    print(f"\nRecommendation: {result['recommendation']['reason']}")
+    for w in result["warnings"]:
+        print(f"Warning: {w}")
+
+
+# ── Commands ─────────────────────────────────────────────────────────────────
+
+def _cmd_usage(args, store, today, now, portal_factory) -> int:
+    result = get_usage(
+        store, args.start, args.end, args.cycle, today, now,
+        portal_factory or _real_portal_factory(args.debug), refresh=args.refresh,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        _print_usage_text(result)
+    return EXIT_OK
+
+
+def _cmd_login(args) -> int:
+    if args.save_credentials:
+        username = input("SDGE username: ").strip()
+        password = getpass.getpass("SDGE password: ")
+        if not username or not password:
+            raise ValueError("Username and password are both required")
+        sdge_auth.save_credentials(username, password)
+        print("Saved to macOS Keychain (service 'sdge-usage').")
+    print("Opening SDGE sign-in window… complete the sign-in there.", flush=True)
+    sdge_auth.login()
+    print("✓ Logged in to SDGE")
+    return EXIT_OK
+
+
+def _cmd_status(store) -> int:
+    first, last, count = store.coverage()
+    bill_ends = store.bill_ends()
+    print(f"Session:      {'saved' if sdge_auth.session_exists() else 'none (run login)'}")
+    print(f"Credentials:  {'saved in Keychain' if sdge_auth.load_credentials() else 'not saved'}")
+    print(f"Cache:        {f'{first} – {last} ({count} readings)' if count else 'empty'}")
+    print(f"Last bill end: {bill_ends[-1] if bill_ends else 'unknown'}")
+    return EXIT_OK
+
+
+def _cmd_logout(args) -> int:
+    sdge_auth.clear_session()
+    print("SDGE session cleared.")
+    if args.forget_credentials:
+        sdge_auth.delete_credentials()
+        print("Keychain credentials removed.")
+    return EXIT_OK
+
+
+# ── Argument parsing ─────────────────────────────────────────────────────────
+
+class _BadInput(Exception):
+    pass
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise _BadInput(message)
+
+
+def _iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid date {value!r}, expected YYYY-MM-DD") from None
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = _Parser(prog="sdge_cli.py", description="SDGE usage for the sdge-usage Claude skill.")
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
+
+    usage = sub.add_parser("usage", help="usage for a billing cycle or a date range")
+    usage.add_argument("--cycle", choices=["current", "previous"])
+    usage.add_argument("--from", dest="start", type=_iso_date)
+    usage.add_argument("--to", dest="end", type=_iso_date)
+    usage.add_argument("--refresh", action="store_true", help="re-download days SDGE had no data for")
+    usage.add_argument("--debug", action="store_true", help="headed browser with Inspector pauses")
+    usage.add_argument("--json", action="store_true")
+
+    login = sub.add_parser("login", help="open a browser window to sign in to SDGE")
+    login.add_argument("--save-credentials", action="store_true", help="store username/password in Keychain first")
+
+    sub.add_parser("status", help="session, credentials and cache state")
+
+    logout = sub.add_parser("logout", help="forget the SDGE session")
+    logout.add_argument("--forget-credentials", action="store_true")
+
+    sub.add_parser("install-skill", help="install the Claude skill to ~/.claude/skills/sdge-usage")
+    return parser
+
+
+def main(argv: list[str] | None = None, *, store: UsageStore | None = None, today: date | None = None,
+         now: datetime | None = None, portal_factory: Callable | None = None) -> int:
+    from sdge_fetch import PortalChanged  # noqa: PLC0415
+
+    try:
+        args = _build_parser().parse_args(argv)
+        if args.command == "usage" and not args.cycle and not (args.start and args.end):
+            raise _BadInput("give --cycle, or both --from and --to")
+        now = now or datetime.now()
+        today = today or now.date()
+        store = store or UsageStore(DB_PATH)
+
+        if args.command == "usage":
+            return _cmd_usage(args, store, today, now, portal_factory)
+        if args.command == "login":
+            return _cmd_login(args)
+        if args.command == "status":
+            return _cmd_status(store)
+        if args.command == "logout":
+            return _cmd_logout(args)
+        if args.command == "install-skill":
+            print(install_skill())
+            return EXIT_OK
+    except (_BadInput, ValueError) as e:
+        return _fail(EXIT_BAD_INPUT, "bad_input", e)
+    except sdge_auth.SessionExpired as e:
+        return _fail(EXIT_SESSION, "session_expired", e)
+    except PortalChanged as e:
+        return _fail(EXIT_PORTAL, "portal_changed", e)
+    except sdge_auth.LoginCancelled as e:
+        return _fail(EXIT_LOGIN, "login_cancelled", e)
+    return EXIT_BAD_INPUT
+
+
+def _fail(code: int, kind: str, error: Exception) -> int:
+    print(f"ERROR {kind}: {error}", file=sys.stderr)
+    return code
+
+
+def install_skill(dest_dir: Path | None = None) -> Path:
+    raise NotImplementedError  # Task 7
+
+
+if __name__ == "__main__":
+    sys.exit(main())
