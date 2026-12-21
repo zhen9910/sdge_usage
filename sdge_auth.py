@@ -7,8 +7,9 @@ State it owns (all gitignored / local):
   .sdge_profile/      persistent Chrome profile, so SDGE and reCAPTCHA see the
                       same trusted browser every time.
   macOS Keychain      optional username/password (service "sdge-usage"), used
-                      only to pre-fill the sign-in form. reCAPTCHA and any
-                      two-factor prompt are always left to the user.
+                      to fill and submit the sign-in form. SDGE uses invisible
+                      reCAPTCHA v3; any visible challenge or two-factor prompt
+                      is left to the user.
 """
 
 import json
@@ -34,6 +35,9 @@ _USERNAME_FIELD = "#usernamex"
 _PASSWORD_FIELD = "#passwordx"
 _USERNAME_FALLBACK = "input[type=email], input[type=text][id*=user i] >> visible=true"
 _PASSWORD_FALLBACK = "input[type=password] >> visible=true"
+_LOGIN_BUTTON = "#btnlogin"
+# SDGE sets this hidden field to "3" for invisible, score-based reCAPTCHA.
+_CAPTCHA_VERSION_JS = "() => document.getElementById('hdnEnabledCaptchaVersion')?.value ?? null"
 
 
 class SessionExpired(Exception):
@@ -100,8 +104,8 @@ def delete_credentials() -> None:
 
 # ── Interactive login ────────────────────────────────────────────────────────
 
-def _type_into(page, selectors: tuple[str, str], value: str, wait_ms: int) -> None:
-    """Type value into the first selector that becomes visible."""
+def _type_into(page, selectors: tuple[str, str], value: str, wait_ms: int) -> bool:
+    """Type value into the first selector that becomes visible; True on success."""
     for selector in selectors:
         field = page.locator(selector).first
         try:
@@ -110,14 +114,22 @@ def _type_into(page, selectors: tuple[str, str], value: str, wait_ms: int) -> No
             continue
         # Type key by key so the page's own input handlers see the value.
         field.press_sequentially(value, delay=20)
-        return
+        return True
+    return False
 
 
 def _autofill(page, username: str, password: str) -> None:
-    """Best-effort pre-fill of the sign-in form. Never submits."""
+    """Best-effort fill of the sign-in form, then submit once.
+
+    Submits only when the page uses invisible reCAPTCHA v3 (nothing for the
+    user to solve). With a visible challenge, or a two-factor step after
+    submitting, the window stays open for the user to finish.
+    """
     try:
-        _type_into(page, (_USERNAME_FIELD, _USERNAME_FALLBACK), username, 10_000)
-        _type_into(page, (_PASSWORD_FIELD, _PASSWORD_FALLBACK), password, 3_000)
+        filled = _type_into(page, (_USERNAME_FIELD, _USERNAME_FALLBACK), username, 10_000)
+        filled = filled and _type_into(page, (_PASSWORD_FIELD, _PASSWORD_FALLBACK), password, 3_000)
+        if filled and page.evaluate(_CAPTCHA_VERSION_JS) == "3":
+            page.click(_LOGIN_BUTTON, timeout=5_000)
     except PlaywrightError:
         pass
 

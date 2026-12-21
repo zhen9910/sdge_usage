@@ -23,11 +23,11 @@ python sdge_cli.py install-skill               # installs ~/.claude/skills/sdge-
 python sdge_cli.py login --save-credentials    # one-time: saves username/password in the macOS Keychain
 ```
 
-`login` opens a Chrome window with your details filled in. Tick the reCAPTCHA and sign in; the window closes by itself.
+`login` opens a Chrome window, fills in your saved details and signs in; the window closes by itself. If SDGE asks for a two-factor code or shows a reCAPTCHA challenge, complete it in that window.
 
 ## Using it
 
-In Claude Code (any folder), just ask. When your SDGE session expires, Claude says it is opening a sign-in window, you sign in, and it carries on.
+In Claude Code (any folder), just ask. When your SDGE session expires, Claude opens the sign-in window, which signs in by itself, and carries on.
 
 You can also run the CLI yourself:
 

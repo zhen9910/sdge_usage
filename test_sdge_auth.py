@@ -158,6 +158,9 @@ class FormPage:
     def locator(self, selector):
         return FakeLocator(self, selector)
 
+    def evaluate(self, script):
+        return None  # page exposes no captcha version
+
 
 def test_autofill_types_into_sdge_login_fields():
     page = FormPage(present={"#usernamex", "#passwordx"})
@@ -169,3 +172,35 @@ def test_autofill_types_into_sdge_login_fields():
 def test_autofill_never_targets_hidden_user_fields():
     assert "visible=true" in sdge_auth._USERNAME_FALLBACK
     assert "visible=true" in sdge_auth._PASSWORD_FALLBACK
+
+
+class SubmitPage(FormPage):
+    def __init__(self, captcha_version):
+        super().__init__(present={"#usernamex", "#passwordx", "#btnlogin"})
+        self.captcha_version = captcha_version
+        self.clicked = []
+
+    def evaluate(self, script):
+        return self.captcha_version
+
+    def click(self, selector, timeout=None):
+        self.clicked.append(selector)
+
+
+def test_autofill_submits_when_recaptcha_is_invisible_v3():
+    page = SubmitPage(captcha_version="3")
+    sdge_auth._autofill(page, "me@example.com", "secret")
+    assert page.clicked == ["#btnlogin"]
+
+
+def test_autofill_does_not_submit_for_visible_captcha():
+    page = SubmitPage(captcha_version="2")
+    sdge_auth._autofill(page, "me@example.com", "secret")
+    assert page.clicked == []
+
+
+def test_autofill_does_not_submit_if_fields_missing():
+    page = SubmitPage(captcha_version="3")
+    page.present = {"#btnlogin"}
+    sdge_auth._autofill(page, "me@example.com", "secret")
+    assert page.clicked == []

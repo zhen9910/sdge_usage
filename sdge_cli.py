@@ -199,7 +199,7 @@ def _cmd_login(args) -> int:
             raise ValueError("Username and password are both required")
         sdge_auth.save_credentials(username, password)
         print("Saved to macOS Keychain (service 'sdge-usage').")
-    print("Opening SDGE sign-in window… complete the sign-in there.", flush=True)
+    print("Opening SDGE sign-in window… (it signs in automatically with saved credentials; finish any extra step there)", flush=True)
     sdge_auth.login()
     print("✓ Logged in to SDGE")
     return EXIT_OK
