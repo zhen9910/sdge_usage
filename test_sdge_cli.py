@@ -233,3 +233,40 @@ def test_install_skill_renders_paths(tmp_path):
     assert sdge_cli.CLI_PATH.is_absolute()
     assert "{{" not in text
     assert text.startswith("---\nname: sdge-usage\n")
+
+
+class FakeStdin:
+    def isatty(self):
+        return False
+
+
+def test_save_credentials_without_tty_uses_dialog(store, capsys, monkeypatch):
+    answers = iter(["me@example.com", "secret"])
+    calls = []
+
+    def fake_run(cmd, capture_output, text):
+        calls.append(cmd)
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, stdout=next(answers) + "\n", stderr="")
+
+    saved = []
+    monkeypatch.setattr(sdge_cli.sys, "stdin", FakeStdin())
+    monkeypatch.setattr(sdge_cli.subprocess, "run", fake_run)
+    monkeypatch.setattr(sdge_auth, "save_credentials", lambda u, p: saved.append((u, p)))
+    monkeypatch.setattr(sdge_auth, "login", lambda: None)
+    code, out = call_main(["login", "--save-credentials"], store, FakePortal(), capsys)
+    assert code == 0
+    assert saved == [("me@example.com", "secret")]
+    assert calls[0][0] == "osascript"
+    assert "hidden answer" in " ".join(calls[1])
+
+
+def test_save_credentials_dialog_cancel_exit_4(store, capsys, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(sdge_cli.sys, "stdin", FakeStdin())
+    monkeypatch.setattr(sdge_cli.subprocess, "run",
+                        lambda cmd, capture_output, text: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="User canceled. (-128)"))
+    monkeypatch.setattr(sdge_auth, "login", lambda: pytest.fail("login must not run"))
+    code, out = call_main(["login", "--save-credentials"], store, FakePortal(), capsys)
+    assert code == 4
+    assert out.err.startswith("ERROR login_cancelled")

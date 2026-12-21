@@ -16,6 +16,7 @@ import argparse
 import getpass
 import io
 import json
+import subprocess
 import sys
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta
@@ -158,10 +159,28 @@ def _cmd_usage(args, store, today, now, portal_factory) -> int:
     return EXIT_OK
 
 
+def _dialog(prompt: str, hidden: bool = False) -> str:
+    """Ask via a native macOS dialog (works without a terminal, e.g. from Claude's `!`)."""
+    script = (
+        f'text returned of (display dialog "{prompt}" default answer "" '
+        f'{"with hidden answer " if hidden else ""}with title "SDGE Usage" '
+        'buttons {"Cancel", "OK"} default button "OK")'
+    )
+    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise sdge_auth.LoginCancelled("Credential entry was cancelled")
+    return result.stdout.rstrip("\n")
+
+
+def _prompt_credentials() -> tuple[str, str]:
+    if sys.stdin.isatty():
+        return input("SDGE username: ").strip(), getpass.getpass("SDGE password: ")
+    return _dialog("SDGE username:").strip(), _dialog("SDGE password:", hidden=True)
+
+
 def _cmd_login(args) -> int:
     if args.save_credentials:
-        username = input("SDGE username: ").strip()
-        password = getpass.getpass("SDGE password: ")
+        username, password = _prompt_credentials()
         if not username or not password:
             raise ValueError("Username and password are both required")
         sdge_auth.save_credentials(username, password)
