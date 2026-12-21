@@ -1,0 +1,7 @@
+{
+  "name": "sdge-usage",
+  "version": "0.8.0",
+  "description": "Ask Claude about your SDGE electricity usage (EV-TOU-5, solar + EV): billing cycles or any date range, net kWh per TOU period, and EV charging advice.",
+  "author": { "name": "Zhen Kong" },
+  "keywords": ["sdge", "energy", "solar", "ev", "tou"]
+}

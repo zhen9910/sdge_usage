@@ -8,8 +8,10 @@ description: Use when the user asks about their SDGE electricity usage, solar ex
 Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, rooftop solar) by running a local CLI. Every command is:
 
 ```bash
-"{{PYTHON}}" "{{CLI}}" <subcommand> ...
+"<base directory>/scripts/sdge" <subcommand> ...
 ```
+
+`<base directory>` is the "Base directory for this skill" shown when this skill loaded; use that absolute path. The wrapper runs the CLI with `uv`, which installs its Python dependencies on first use. If it reports that `uv` is missing, tell the user to run `install.sh` from the sdge-usage repo (or `brew install uv`).
 
 ## 1. Pick the command
 
@@ -31,7 +33,7 @@ Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, ro
 | 0 | OK | Answer (section 3). |
 | 1 | Bad input or other error | `ERROR bad_input:` → fix the dates and run again. Any other kind (`browser_error`, `keychain_error`, or a traceback) → tell the user the message and don't retry. |
 | 2 | No session or session expired | Tell the user: "I need to sign in to SDGE, so I'm opening a sign-in window. With saved credentials it signs in by itself; otherwise please log in there." Run `login` with a Bash timeout of 360000 ms. If it exits 0, run the original `usage` command again (once). |
-| 3 | SDGE portal changed | Tell the user the SDGE website layout seems to have changed and the downloader needs updating; they can inspect it with `usage ... --debug` from the sdge_usage repo. Don't retry. |
+| 3 | SDGE portal changed | Tell the user the SDGE website layout seems to have changed and the downloader needs updating; they can inspect it by running `usage ... --debug` with the same wrapper. Don't retry. |
 | 4 | Login cancelled, timed out, or refused | If the message says SDGE is "unable to process your request", SDGE is limiting sign-ins: tell the user to wait at least 30 minutes and don't run `login` again now. Otherwise ask whether to open the sign-in window again. Never run `login` more than once per user request. |
 
 Login notes:

@@ -1,0 +1,14 @@
+{
+  "name": "sdge-usage",
+  "owner": {
+    "name": "Zhen Kong"
+  },
+  "description": "SDGE usage skill for Claude Code (EV-TOU-5 solar + EV owners).",
+  "plugins": [
+    {
+      "name": "sdge-usage",
+      "source": "./",
+      "description": "Ask Claude about your SDGE electricity usage and get EV charging advice."
+    }
+  ]
+}

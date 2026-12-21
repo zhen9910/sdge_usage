@@ -1,3 +1,12 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "openpyxl",
+#     "holidays",
+#     "playwright",
+#     "keyring",
+# ]
+# ///
 """Command-line entry point used by the sdge-usage Claude skill (and by hand).
 
     python sdge_cli.py usage --cycle current [--json]
@@ -5,7 +14,6 @@
     python sdge_cli.py login [--save-credentials]
     python sdge_cli.py status
     python sdge_cli.py logout [--forget-credentials]
-    python sdge_cli.py install-skill
 
 Exit codes: 0 ok · 1 bad input / unexpected error · 2 no session or session
 expired · 3 SDGE portal changed · 4 login cancelled or timed out.
@@ -20,7 +28,6 @@ import subprocess
 import sys
 from contextlib import ExitStack
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from typing import Callable
 
 from keyring.errors import KeyringError
@@ -34,9 +41,6 @@ from sdge_usage import get_charging_recommendation, iter_rows_csv_stream, parse_
 from usage_store import UsageStore
 
 DB_PATH = PATHS["db"]
-CLI_PATH = Path(__file__).resolve()
-SKILL_TEMPLATE = CLI_PATH.parent / "skill" / "SKILL.md.template"
-SKILL_DEST = Path.home() / ".claude" / "skills" / "sdge-usage"
 
 EXIT_OK, EXIT_BAD_INPUT, EXIT_SESSION, EXIT_PORTAL, EXIT_LOGIN = 0, 1, 2, 3, 4
 
@@ -263,7 +267,6 @@ def _build_parser() -> argparse.ArgumentParser:
     logout = sub.add_parser("logout", help="forget the SDGE session")
     logout.add_argument("--forget-credentials", action="store_true")
 
-    sub.add_parser("install-skill", help="install the Claude skill to ~/.claude/skills/sdge-usage")
     return parser
 
 
@@ -287,9 +290,6 @@ def main(argv: list[str] | None = None, *, store: UsageStore | None = None, toda
             return _cmd_status(store)
         if args.command == "logout":
             return _cmd_logout(args)
-        if args.command == "install-skill":
-            print(install_skill())
-            return EXIT_OK
     except (_BadInput, ValueError) as e:
         return _fail(EXIT_BAD_INPUT, "bad_input", e)
     except sdge_auth.SessionExpired as e:
@@ -308,17 +308,6 @@ def main(argv: list[str] | None = None, *, store: UsageStore | None = None, toda
 def _fail(code: int, kind: str, error: Exception) -> int:
     print(f"ERROR {kind}: {error}", file=sys.stderr)
     return code
-
-
-def install_skill(dest_dir: Path | None = None) -> Path:
-    """Render skill/SKILL.md.template with this machine's paths into dest_dir/SKILL.md."""
-    dest_dir = Path(dest_dir) if dest_dir else SKILL_DEST
-    text = SKILL_TEMPLATE.read_text()
-    text = text.replace("{{PYTHON}}", sys.executable).replace("{{CLI}}", str(CLI_PATH))
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    path = dest_dir / "SKILL.md"
-    path.write_text(text)
-    return path
 
 
 if __name__ == "__main__":
