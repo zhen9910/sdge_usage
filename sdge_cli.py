@@ -29,10 +29,11 @@ from playwright.sync_api import Error as PlaywrightError
 import sdge_auth
 from billing import bill_ends_stale, cycle_range, infer_bill_end_dates
 from sdge_fetch import PortalChanged
+from sdge_paths import HOME, PATHS, REPO_DIR, migrate_legacy_state
 from sdge_usage import get_charging_recommendation, iter_rows_csv_stream, parse_readings, summarize
 from usage_store import UsageStore
 
-DB_PATH = Path(__file__).parent / "data" / "usage.db"
+DB_PATH = PATHS["db"]
 CLI_PATH = Path(__file__).resolve()
 SKILL_TEMPLATE = CLI_PATH.parent / "skill" / "SKILL.md.template"
 SKILL_DEST = Path.home() / ".claude" / "skills" / "sdge-usage"
@@ -274,7 +275,9 @@ def main(argv: list[str] | None = None, *, store: UsageStore | None = None, toda
             raise _BadInput("give --cycle, or both --from and --to")
         now = now or datetime.now()
         today = today or now.date()
-        store = store or UsageStore(DB_PATH)
+        if store is None:
+            migrate_legacy_state(REPO_DIR, HOME)
+            store = UsageStore(DB_PATH)
 
         if args.command == "usage":
             return _cmd_usage(args, store, today, now, portal_factory)

@@ -87,3 +87,8 @@ def test_bill_ends_checked_at(store):
     assert store.bill_ends_checked_at() is None
     store.set_bill_ends([date(2026, 12, 11)], checked_at=datetime(2026, 12, 20, 9, 0))
     assert store.bill_ends_checked_at() == datetime(2026, 12, 20, 9, 0)
+
+
+def test_store_creates_private_parent_dir(tmp_path):
+    UsageStore(tmp_path / "new-home" / "usage.db")
+    assert (tmp_path / "new-home").stat().st_mode & 0o777 == 0o700

@@ -29,7 +29,7 @@ def _days(start: date, end: date) -> list[date]:
 class UsageStore:
     def __init__(self, path: Path):
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
 

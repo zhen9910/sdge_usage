@@ -1,10 +1,10 @@
 """SDGE session management: the only module that touches login state.
 
-State it owns (all gitignored / local):
-  .sdge_session.json  cookies saved after each login and fetch, mode 0600.
+State it owns (in sdge_paths.app_home(), ~/Library/Application Support/sdge-usage):
+  session.json        cookies saved after each login and fetch, mode 0600.
                       SDGE's auth cookies are session cookies that Chrome
                       drops on restart, so they are carried here.
-  .sdge_profile/      persistent Chrome profile, so SDGE and reCAPTCHA see the
+  chrome-profile/     persistent Chrome profile, so SDGE and reCAPTCHA see the
                       same trusted browser every time.
   macOS Keychain      optional username/password (service "sdge-usage"), used
                       to fill and submit the sign-in form. SDGE uses invisible
@@ -26,10 +26,12 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
+from sdge_paths import PATHS
+
 BASE_URL = "https://myenergycenter.com/portal"
-SESSION_FILE = Path(__file__).parent / ".sdge_session.json"
-PROFILE_DIR = Path(__file__).parent / ".sdge_profile"
-LOGIN_STATE_FILE = Path(__file__).parent / ".sdge_login_state.json"
+SESSION_FILE = PATHS["session"]
+PROFILE_DIR = PATHS["profile"]
+LOGIN_STATE_FILE = PATHS["login_state"]
 LOGIN_TIMEOUT_S = 300
 KEYCHAIN_SERVICE = "sdge-usage"
 # SDGE throttles repeated sign-ins ("Sorry. We are unable to process your
@@ -64,7 +66,7 @@ class LoginRefused(LoginCancelled):
 
 def open_context(p, headless: bool):
     """Launch the persistent profile (real Chrome if installed) with saved cookies."""
-    PROFILE_DIR.mkdir(exist_ok=True)
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     kwargs = {"headless": headless, "accept_downloads": True}
     try:
         context = p.chromium.launch_persistent_context(str(PROFILE_DIR), channel="chrome", **kwargs)
@@ -75,7 +77,12 @@ def open_context(p, headless: bool):
     return context
 
 
+def _ensure_parent(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
 def save_cookies(context) -> None:
+    _ensure_parent(SESSION_FILE)
     fd = os.open(SESSION_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(context.cookies(), f)
@@ -155,6 +162,7 @@ def _submit_allowed(now: datetime) -> bool:
 
 
 def _record_submit(now: datetime) -> None:
+    _ensure_parent(LOGIN_STATE_FILE)
     LOGIN_STATE_FILE.write_text(json.dumps({"last_submit": now.isoformat()}))
 
 
