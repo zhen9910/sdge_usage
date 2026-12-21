@@ -21,6 +21,7 @@ Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, ro
 
 - Turn relative dates into absolute `YYYY-MM-DD` dates using today's date. "Last week" means the previous Monday–Sunday. A single day means `--from` and `--to` are the same.
 - Run `usage` with a Bash timeout of 180000 ms. Cached ranges return instantly; anything not cached is downloaded from SDGE by a headless browser (20–60 s).
+- Run `usage` commands one at a time, never in parallel: they share one browser profile.
 - Add `--refresh` only if the user asks for the latest numbers again after you reported missing recent days.
 
 ## 2. Handle the exit code
@@ -28,7 +29,7 @@ Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, ro
 | Exit | Meaning | What to do |
 |---|---|---|
 | 0 | OK | Answer (section 3). |
-| 1 | Bad input | Read the `ERROR bad_input:` line, fix the dates, run again. |
+| 1 | Bad input or other error | `ERROR bad_input:` → fix the dates and run again. Any other kind (`browser_error`, `keychain_error`, or a traceback) → tell the user the message and don't retry. |
 | 2 | No session or session expired | Tell the user: "Your SDGE session has expired, so I'm opening a sign-in window. Please log in there." Run `login` with a Bash timeout of 360000 ms. If it exits 0, run the original `usage` command again (once). |
 | 3 | SDGE portal changed | Tell the user the SDGE website layout seems to have changed and the downloader needs updating; they can inspect it with `usage ... --debug` from the sdge_usage repo. Don't retry. |
 | 4 | Login cancelled or timed out | Ask whether to open the sign-in window again. |

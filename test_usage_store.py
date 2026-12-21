@@ -65,3 +65,25 @@ def test_meter_and_coverage(store):
     store.add_readings("12345", [(datetime(2026, 12, 1, 1, 0), 1.0), (datetime(2026, 12, 4, 1, 0), 1.0)])
     assert store.meter() == "12345"
     assert store.coverage() == (date(2026, 12, 1), date(2026, 12, 4), 2)
+
+
+def test_dst_fall_back_duplicate_timestamps_are_summed(store):
+    # On fall-back day the 1:00-1:45 AM intervals appear twice in local time.
+    store.add_readings("12345", [
+        (datetime(2026, 11, 1, 1, 0), 0.5),
+        (datetime(2026, 11, 1, 1, 0), 0.25),
+        (datetime(2026, 11, 1, 2, 0), 1.0),
+    ])
+    assert store.readings(date(2026, 11, 1), date(2026, 11, 1)) == [
+        (datetime(2026, 11, 1, 1, 0), 0.75),
+        (datetime(2026, 11, 1, 2, 0), 1.0),
+    ]
+    # Re-fetching the same day replaces rather than doubles.
+    store.add_readings("12345", [(datetime(2026, 11, 1, 1, 0), 0.5), (datetime(2026, 11, 1, 1, 0), 0.25)])
+    assert store.readings(date(2026, 11, 1), date(2026, 11, 1))[0] == (datetime(2026, 11, 1, 1, 0), 0.75)
+
+
+def test_bill_ends_checked_at(store):
+    assert store.bill_ends_checked_at() is None
+    store.set_bill_ends([date(2026, 12, 11)], checked_at=datetime(2026, 12, 20, 9, 0))
+    assert store.bill_ends_checked_at() == datetime(2026, 12, 20, 9, 0)

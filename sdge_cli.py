@@ -23,8 +23,12 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+from keyring.errors import KeyringError
+from playwright.sync_api import Error as PlaywrightError
+
 import sdge_auth
 from billing import bill_ends_stale, cycle_range, infer_bill_end_dates
+from sdge_fetch import PortalChanged
 from sdge_usage import get_charging_recommendation, iter_rows_csv_stream, parse_readings, summarize
 from usage_store import UsageStore
 
@@ -34,6 +38,10 @@ SKILL_TEMPLATE = CLI_PATH.parent / "skill" / "SKILL.md.template"
 SKILL_DEST = Path.home() / ".claude" / "skills" / "sdge-usage"
 
 EXIT_OK, EXIT_BAD_INPUT, EXIT_SESSION, EXIT_PORTAL, EXIT_LOGIN = 0, 1, 2, 3, 4
+
+# Days this recent may simply not be published yet; a failed download for
+# only such days is reported as lag, not as a portal change.
+_LAG_DAYS = 3
 
 _PERIOD_ROWS = (
     ("Super Off-Peak", "super_off_peak_kwh"),
@@ -71,10 +79,12 @@ def get_usage(
         # 1. Resolve the date range.
         if cycle:
             bill_ends = store.bill_ends()
-            if bill_ends_stale(bill_ends, today):
+            if bill_ends_stale(bill_ends, today, store.bill_ends_checked_at(), now):
                 bill_ends = infer_bill_end_dates(open_portal().bill_end_labels(), today)
-                store.set_bill_ends(bill_ends)
+                store.set_bill_ends(bill_ends, checked_at=now)
             start, end = cycle_range(bill_ends, cycle, today)
+            if start > end:
+                raise ValueError(f"The {cycle} billing cycle ({start} – {end}) has no days yet")
         else:
             if start is None or end is None:
                 raise ValueError("Give either --cycle or both --from and --to")
@@ -93,15 +103,19 @@ def get_usage(
             if refresh or not store.recently_attempted(d, now)
         ]
         if need:
-            csv_bytes = open_portal().download_csv(min(need), max(need))
             try:
-                meter, readings = parse_readings(iter_rows_csv_stream(io.BytesIO(csv_bytes)))
-            except ValueError as e:
-                from sdge_fetch import PortalChanged  # noqa: PLC0415 (keeps Playwright import lazy)
-                raise PortalChanged(f"Downloaded file is not a usage CSV: {e}") from None
-            store.add_readings(meter, readings)
+                csv_bytes = open_portal().download_csv(min(need), max(need))
+                try:
+                    meter, readings = parse_readings(iter_rows_csv_stream(io.BytesIO(csv_bytes)))
+                except ValueError as e:
+                    raise PortalChanged(f"Downloaded file is not a usage CSV: {e}") from None
+                store.add_readings(meter, readings)
+                source = "sdge"
+            except PortalChanged:
+                # SDGE may offer no file for days it hasn't published yet.
+                if min(need) < today - timedelta(days=_LAG_DAYS):
+                    raise
             store.record_attempts(need, now)
-            source = "sdge"
 
     # 3. Summarise from the cache.
     still_missing = store.missing_days(start, end)
@@ -254,8 +268,6 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None, *, store: UsageStore | None = None, today: date | None = None,
          now: datetime | None = None, portal_factory: Callable | None = None) -> int:
-    from sdge_fetch import PortalChanged  # noqa: PLC0415
-
     try:
         args = _build_parser().parse_args(argv)
         if args.command == "usage" and not args.cycle and not (args.start and args.end):
@@ -283,6 +295,10 @@ def main(argv: list[str] | None = None, *, store: UsageStore | None = None, toda
         return _fail(EXIT_PORTAL, "portal_changed", e)
     except sdge_auth.LoginCancelled as e:
         return _fail(EXIT_LOGIN, "login_cancelled", e)
+    except PlaywrightError as e:
+        return _fail(EXIT_BAD_INPUT, "browser_error", e)
+    except KeyringError as e:
+        return _fail(EXIT_BAD_INPUT, "keychain_error", e)
     return EXIT_BAD_INPUT
 
 

@@ -36,16 +36,16 @@ python sdge_usage.py ./data/Electric_15_Minute_<date-range>.csv
 | Module | Responsibility |
 |---|---|
 | `sdge_usage.py` | Core TOU logic. `get_time_periods(date, time)`, `process(rows)` (file totals, used by its own CLI), `parse_readings(rows) -> (meter, [(datetime, kwh)])`, `summarize(readings)` (totals + `daily`), `get_charging_recommendation(summary)`. |
-| `billing.py` | Pure date logic: `infer_bill_end_dates(labels, today)` (chart labels like "Dec 11" → dates, handles year rollover and Feb 29), `cycle_range(bill_ends, "current"/"previous", today)`, `bill_ends_stale(...)` (> 33 days since last bill end). |
-| `usage_store.py` | `UsageStore` (SQLite at `data/usage.db`): `readings`, `bill_ends`, `fetch_attempts`. A day counts as complete once it has a 23:xx reading. |
+| `billing.py` | Pure date logic: `infer_bill_end_dates(labels, today)` (chart labels like "Dec 11" → dates, handles year rollover and Feb 29), `cycle_range(bill_ends, "current"/"previous", today)`, `bill_ends_stale(...)` (re-read the chart from day 27 after the last bill end, at most every 12 h). |
+| `usage_store.py` | `UsageStore` (SQLite at `data/usage.db`): `readings`, `bill_ends`, `fetch_attempts`. A day counts as complete once it has a 23:xx reading. Duplicate timestamps in one batch (DST fall-back hour) are summed. |
 | `sdge_auth.py` | The only owner of login state: `.sdge_session.json` (cookies, 0600), `.sdge_profile/` (persistent Chrome profile), Keychain service `sdge-usage`. `open_context()`, `save_cookies()`, `login()` (headed; autofills, waits up to 300 s for `/portal/Dashboard/**`), `SessionExpired`, `LoginCancelled`. |
 | `sdge_fetch.py` | `SdgePortal` context manager (headless): goes to `Usage/Index` (a redirect away → `SessionExpired`), `bill_end_labels()`, `download_csv(start, end)` via the Green Button dialog's From/To calendars. Raises `PortalChanged` when selectors stop matching. Saves refreshed cookies on a clean exit. |
-| `sdge_cli.py` | argparse entry point. `get_usage()` resolves the range, downloads only missing days (a day SDGE had no data for is retried at most every 6 h unless `--refresh`), summarises from the cache. `install_skill()` renders the template. |
+| `sdge_cli.py` | argparse entry point. `get_usage()` resolves the range, downloads only missing days (a day SDGE had no data for is retried at most every 6 h unless `--refresh`; a failed download covering only the last 3 days is reported as lag, not exit 3), summarises from the cache. `install_skill()` renders the template. |
 | `skill/SKILL.md.template` | Skill instructions. `{{PYTHON}}` / `{{CLI}}` are replaced with absolute paths at install time, so the committed file has no user paths. |
 
 ### Exit codes (the skill depends on these)
 
-`0` ok · `1` bad input / unexpected · `2` no session or expired → Claude runs `login` then retries · `3` portal changed · `4` login cancelled/timed out. Errors go to stderr as `ERROR <kind>: <message>`.
+`0` ok · `1` bad input (`bad_input`) or other error (`browser_error`, `keychain_error`) · `2` no session or expired → Claude runs `login` then retries · `3` portal changed · `4` login cancelled/timed out. Errors go to stderr as `ERROR <kind>: <message>`.
 
 ### Data flow
 
@@ -84,6 +84,6 @@ Holidays come from `holidays.US()`. Python 3.10+ is required (`match/case`).
 
 ## Key Details
 
-- SDGE login is reCAPTCHA-protected. Never automate the reCAPTCHA; `login()` only pre-fills username and password.
+- SDGE login is reCAPTCHA-protected. Never automate the reCAPTCHA; `login()` only pre-fills username and password. `login --save-credentials` prompts in the terminal, or with macOS `osascript` dialogs when there is no TTY (Claude Code `!` commands and the skill have no stdin).
 - When SDGE changes its portal, run `python sdge_cli.py usage --from ... --to ... --debug` (headed + Playwright Inspector pauses) and fix the selectors in `sdge_fetch.py` (or the autofill selectors in `sdge_auth.py`).
 - After changing `skill/SKILL.md.template`, re-run `python sdge_cli.py install-skill`.

@@ -270,3 +270,49 @@ def test_save_credentials_dialog_cancel_exit_4(store, capsys, monkeypatch):
     code, out = call_main(["login", "--save-credentials"], store, FakePortal(), capsys)
     assert code == 4
     assert out.err.startswith("ERROR login_cancelled")
+
+
+class FailingDownloadPortal(FakePortal):
+    def __init__(self, error, **kwargs):
+        super().__init__(**kwargs)
+        self.error = error
+
+    def download_csv(self, start, end):
+        self.downloads.append((start, end))
+        raise self.error
+
+
+def test_lag_only_download_failure_is_a_warning(store):
+    store.add_readings("12345", complete_day_readings(date(2026, 12, 12), date(2026, 12, 18)))
+    portal = FailingDownloadPortal(PortalChanged("no download offered"))
+    result = run(store, portal, start=date(2026, 12, 12), end=date(2026, 12, 20))
+    assert portal.downloads == [(date(2026, 12, 19), date(2026, 12, 19))]
+    assert any("lag" in w for w in result["warnings"])
+    assert store.recently_attempted(date(2026, 12, 19), NOW) is True
+
+
+def test_old_day_download_failure_still_raises(store):
+    portal = FailingDownloadPortal(PortalChanged("no download offered"))
+    with pytest.raises(PortalChanged):
+        run(store, portal, start=date(2026, 12, 1), end=date(2026, 12, 3))
+
+
+def test_cycle_with_duplicate_labels_has_valid_range(store):
+    portal = FakePortal(labels=["Oct 13", "Oct 13", "Nov 12", "Nov 12", "Dec 11", "Dec 11"])
+    result = run(store, portal, cycle="previous")
+    assert (result["start"], result["end"]) == ("2026-11-13", "2026-12-11")
+
+
+def test_cycle_bill_ends_not_rechecked_within_12h(store):
+    store.set_bill_ends([date(2026, 11, 12)], checked_at=NOW - timedelta(hours=2))
+    portal = FakePortal(labels=["Nov 12"])
+    run(store, portal, cycle="current", today=date(2026, 12, 20))
+    assert portal.label_calls == 0
+
+
+def test_unexpected_browser_error_is_reported(store, capsys):
+    from playwright.sync_api import Error as PlaywrightError
+    portal = FakePortal(enter_error=PlaywrightError("net::ERR_INTERNET_DISCONNECTED"))
+    code, out = call_main(["usage", "--from", "2026-12-01", "--to", "2026-12-02"], store, portal, capsys)
+    assert code == 1
+    assert out.err.startswith("ERROR browser_error")

@@ -4,12 +4,12 @@ The SDGE Usage page's Month chart labels each bar with its bill-period END
 date, without a year ("Nov 12", "Dec 11", ...), oldest first.
 """
 
-import datetime
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
-# A bill period is roughly a month; once this many days have passed since the
-# last known bill end, a newer bill has almost certainly closed.
-_STALE_AFTER_DAYS = 33
+# Bills close every ~27-34 days. From day 27 after the last known bill end a
+# newer bill may have closed, so re-read the chart, at most every 12 hours.
+_MAYBE_NEW_BILL_AFTER_DAYS = 27
+_RECHECK_EVERY = timedelta(hours=12)
 
 
 def infer_bill_end_dates(labels: list[str], today: date) -> list[date]:
@@ -20,7 +20,7 @@ def infer_bill_end_dates(labels: list[str], today: date) -> list[date]:
     """
     try:
         # Parse against a leap year so "Feb 29" is accepted.
-        parsed = [datetime.datetime.strptime(f"{label.strip()} 2000", "%b %d %Y") for label in labels]
+        parsed = [datetime.strptime(f"{label.strip()} 2000", "%b %d %Y") for label in labels]
     except ValueError as e:
         raise ValueError(f"Unrecognised bill-period label: {e}") from None
 
@@ -34,7 +34,8 @@ def infer_bill_end_dates(labels: list[str], today: date) -> list[date]:
         elif month > parsed[i + 1].month:
             year -= 1
         dates.append(date(year, month, day))
-    return sorted(dates)
+    # Chart markup can repeat each label (e.g. <g class="tick"><text>).
+    return sorted(set(dates))
 
 
 def cycle_range(bill_ends: list[date], which: str, today: date) -> tuple[date, date]:
@@ -50,6 +51,10 @@ def cycle_range(bill_ends: list[date], which: str, today: date) -> tuple[date, d
     raise ValueError(f"Unknown cycle: {which!r}")
 
 
-def bill_ends_stale(bill_ends: list[date], today: date) -> bool:
-    """True when the known bill-end dates may be missing a newer bill."""
-    return not bill_ends or today > bill_ends[-1] + timedelta(days=_STALE_AFTER_DAYS)
+def bill_ends_stale(bill_ends: list[date], today: date, checked_at: datetime | None, now: datetime) -> bool:
+    """True when the bill-end dates should be re-read from the portal."""
+    if not bill_ends:
+        return True
+    if today <= bill_ends[-1] + timedelta(days=_MAYBE_NEW_BILL_AFTER_DAYS):
+        return False
+    return checked_at is None or now - checked_at >= _RECHECK_EVERY

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS readings (
 );
 CREATE TABLE IF NOT EXISTS bill_ends (end_date TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS fetch_attempts (day TEXT PRIMARY KEY, attempted_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 
@@ -46,9 +47,15 @@ class UsageStore:
     # ── readings ─────────────────────────────────────────────────────────────
 
     def add_readings(self, meter: str, readings: list[tuple[datetime, float]]) -> None:
+        # On the DST fall-back day the 1 AM hour appears twice with the same
+        # local timestamps; sum them so the day total stays correct.
+        merged: dict[str, float] = {}
+        for ts, kwh in readings:
+            key = ts.isoformat()
+            merged[key] = merged.get(key, 0.0) + kwh
         self._write(
             "INSERT OR REPLACE INTO readings (meter, ts, kwh) VALUES (?, ?, ?)",
-            [(meter, ts.isoformat(), kwh) for ts, kwh in readings],
+            [(meter, ts, kwh) for ts, kwh in merged.items()],
         )
 
     def readings(self, start: date, end: date) -> list[tuple[datetime, float]]:
@@ -94,10 +101,18 @@ class UsageStore:
 
     # ── bill-period end dates ────────────────────────────────────────────────
 
-    def set_bill_ends(self, dates: list[date]) -> None:
+    def set_bill_ends(self, dates: list[date], checked_at: datetime | None = None) -> None:
         with self._connect() as conn, conn:
             conn.execute("DELETE FROM bill_ends")
             conn.executemany("INSERT OR IGNORE INTO bill_ends VALUES (?)", [(d.isoformat(),) for d in dates])
+            if checked_at:
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('bill_ends_checked_at', ?)", (checked_at.isoformat(),)
+                )
+
+    def bill_ends_checked_at(self) -> datetime | None:
+        rows = self._query("SELECT value FROM meta WHERE key = 'bill_ends_checked_at'")
+        return datetime.fromisoformat(rows[0][0]) if rows else None
 
     def bill_ends(self) -> list[date]:
         return [date.fromisoformat(r[0]) for r in self._query("SELECT end_date FROM bill_ends ORDER BY end_date")]
