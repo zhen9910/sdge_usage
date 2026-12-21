@@ -1,54 +1,65 @@
-"""Single source of truth for the SDGE session cookie file.
+"""SDGE session management: the only module that touches login state.
 
-No other module reads or writes .sdge_session.json directly.
-
-Threading note: start_sdge_login() blocks the calling thread for up to 120 s
-while the user logs in interactively. This is acceptable for a single-user
-local tool running with debug=True (Flask's single-threaded dev server).
+State it owns (all gitignored / local):
+  .sdge_session.json  cookies saved after each login and fetch, mode 0600.
+                      SDGE's auth cookies are session cookies that Chrome
+                      drops on restart, so they are carried here.
+  .sdge_profile/      persistent Chrome profile, so SDGE and reCAPTCHA see the
+                      same trusted browser every time.
+  macOS Keychain      optional username/password (service "sdge-usage"), used
+                      only to pre-fill the sign-in form. reCAPTCHA and any
+                      two-factor prompt are always left to the user.
 """
 
 import json
+import os
+import shutil
 from pathlib import Path
 
-from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeoutError  # noqa: F401
+import keyring
+from keyring.errors import PasswordDeleteError
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
 
-SESSION_FILE = Path(__file__).parent / ".sdge_session.json"
 BASE_URL = "https://myenergycenter.com/portal"
-_LOGIN_TIMEOUT_MS = 120_000  # 2 minutes
+SESSION_FILE = Path(__file__).parent / ".sdge_session.json"
+PROFILE_DIR = Path(__file__).parent / ".sdge_profile"
+LOGIN_TIMEOUT_S = 300
+KEYCHAIN_SERVICE = "sdge-usage"
+
+_USERNAME_SELECTOR = "input[type=email], input[name*=user i], input[id*=user i]"
+_PASSWORD_SELECTOR = "input[type=password]"
 
 
-def start_sdge_login() -> None:
-    """Open a headed browser so the user can log in to SDGE.
-
-    Blocks until the browser lands on Dashboard/index (successful login) or
-    120 seconds elapse. SDGE redirects to Dashboard/index after login, not
-    Usage/Index — cookies are saved at that point and are valid for all
-    subsequent headless navigation.
-
-    Raises:
-        PlaywrightTimeoutError: login not completed within 120 s.
-    """
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=False)
-        context = browser.new_context()
-        page = context.new_page()
-        page.goto(BASE_URL)
-        page.wait_for_url(f"{BASE_URL}/Dashboard/**", timeout=_LOGIN_TIMEOUT_MS)
-        SESSION_FILE.write_text(json.dumps(context.cookies()))
-        browser.close()
+class SessionExpired(Exception):
+    """No saved session, or SDGE redirected to sign-in."""
 
 
-def load_session_cookies() -> list:
-    """Return saved cookies from the session file.
+class LoginCancelled(Exception):
+    """The interactive login timed out or its window was closed."""
 
-    Raises:
-        FileNotFoundError: no session file — user must log in first.
-    """
-    if not SESSION_FILE.exists():
-        raise FileNotFoundError(
-            "No SDGE session found. Please connect your account first."
-        )
-    return json.loads(SESSION_FILE.read_text())
+
+# ── Browser context ──────────────────────────────────────────────────────────
+
+def open_context(p, headless: bool):
+    """Launch the persistent profile (real Chrome if installed) with saved cookies."""
+    PROFILE_DIR.mkdir(exist_ok=True)
+    kwargs = {"headless": headless, "accept_downloads": True}
+    try:
+        context = p.chromium.launch_persistent_context(str(PROFILE_DIR), channel="chrome", **kwargs)
+    except PlaywrightError:
+        context = p.chromium.launch_persistent_context(str(PROFILE_DIR), **kwargs)
+    if SESSION_FILE.exists():
+        context.add_cookies(json.loads(SESSION_FILE.read_text()))
+    return context
+
+
+def save_cookies(context) -> None:
+    fd = os.open(SESSION_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(context.cookies(), f)
+    os.chmod(SESSION_FILE, 0o600)
 
 
 def session_exists() -> bool:
@@ -56,5 +67,73 @@ def session_exists() -> bool:
 
 
 def clear_session() -> None:
-    if SESSION_FILE.exists():
-        SESSION_FILE.unlink()
+    SESSION_FILE.unlink(missing_ok=True)
+    shutil.rmtree(PROFILE_DIR, ignore_errors=True)
+
+
+# ── Keychain credentials ─────────────────────────────────────────────────────
+
+def save_credentials(username: str, password: str) -> None:
+    keyring.set_password(KEYCHAIN_SERVICE, "username", username)
+    keyring.set_password(KEYCHAIN_SERVICE, "password", password)
+
+
+def load_credentials() -> tuple[str, str] | None:
+    username = keyring.get_password(KEYCHAIN_SERVICE, "username")
+    password = keyring.get_password(KEYCHAIN_SERVICE, "password")
+    if username and password:
+        return username, password
+    return None
+
+
+def delete_credentials() -> None:
+    for key in ("username", "password"):
+        try:
+            keyring.delete_password(KEYCHAIN_SERVICE, key)
+        except PasswordDeleteError:
+            pass
+
+
+# ── Interactive login ────────────────────────────────────────────────────────
+
+def _autofill(page, username: str, password: str) -> None:
+    """Best-effort pre-fill of the sign-in form. Never submits."""
+    try:
+        user_field = page.locator(_USERNAME_SELECTOR).first
+        user_field.wait_for(state="visible", timeout=10_000)
+        user_field.fill(username)
+        page.locator(_PASSWORD_SELECTOR).first.fill(password, timeout=5_000)
+    except PlaywrightError:
+        pass
+
+
+def login(timeout_s: int = LOGIN_TIMEOUT_S) -> None:
+    """Open a Chrome window on the SDGE sign-in page and wait for the user.
+
+    Returns once the browser reaches the portal Dashboard (cookies saved).
+
+    Raises:
+        LoginCancelled: timed out, or the user closed the window.
+    """
+    with sync_playwright() as p:
+        context = open_context(p, headless=False)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(BASE_URL)
+            page.wait_for_load_state("domcontentloaded")
+            creds = load_credentials()
+            if creds and "/Dashboard" not in page.url:
+                _autofill(page, *creds)
+            page.wait_for_url(f"{BASE_URL}/Dashboard/**", timeout=timeout_s * 1000)
+            save_cookies(context)
+        except PlaywrightTimeoutError:
+            raise LoginCancelled(f"Login timed out after {timeout_s} s") from None
+        except PlaywrightError as e:
+            if "closed" in str(e).lower():
+                raise LoginCancelled("Login window was closed") from None
+            raise
+        finally:
+            try:
+                context.close()
+            except PlaywrightError:
+                pass

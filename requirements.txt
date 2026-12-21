@@ -1,0 +1,5 @@
+openpyxl
+holidays
+playwright
+keyring
+pytest

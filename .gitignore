@@ -134,6 +134,7 @@ data/
 
 # SDGE / Tesla session cookies (contain auth tokens — never commit)
 .sdge_session.json
+.sdge_profile/
 .tesla_session.json
 
 # Fetch logs
