@@ -85,7 +85,8 @@ if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
     fi
 fi
 
-CURRENT_SOURCE="$(claude plugin marketplace list 2>/dev/null | grep -A1 "❯ sdge-usage$" | sed -n 's/.*Source: [A-Za-z]* (\(.*\))$/\1/p')"
+CURRENT_SOURCE="$(claude plugin marketplace list 2>/dev/null | grep -A1 "❯ sdge-usage$" | sed -n 's/.*Source: [A-Za-z]* (\(.*\))$/\1/p' \
+    | sed -e 's/^“//' -e 's/”$//' -e 's/^"//' -e 's/"$//')"  # paths with spaces are quoted
 if [[ -n "$CURRENT_SOURCE" && "$CURRENT_SOURCE" != "$SOURCE" ]]; then
     claude plugin uninstall "$PLUGIN_ID" >/dev/null 2>&1 || true
     claude plugin marketplace remove sdge-usage >/dev/null
