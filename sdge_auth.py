@@ -28,8 +28,12 @@ PROFILE_DIR = Path(__file__).parent / ".sdge_profile"
 LOGIN_TIMEOUT_S = 300
 KEYCHAIN_SERVICE = "sdge-usage"
 
-_USERNAME_SELECTOR = "input[type=email], input[name*=user i], input[id*=user i]"
-_PASSWORD_SELECTOR = "input[type=password]"
+# SDGE's sign-in form (PreLogin/Validate). The page also has hidden inputs such
+# as #hdUserId, so generic fallbacks must be restricted to visible fields.
+_USERNAME_FIELD = "#usernamex"
+_PASSWORD_FIELD = "#passwordx"
+_USERNAME_FALLBACK = "input[type=email], input[type=text][id*=user i] >> visible=true"
+_PASSWORD_FALLBACK = "input[type=password] >> visible=true"
 
 
 class SessionExpired(Exception):
@@ -96,13 +100,24 @@ def delete_credentials() -> None:
 
 # ── Interactive login ────────────────────────────────────────────────────────
 
+def _type_into(page, selectors: tuple[str, str], value: str, wait_ms: int) -> None:
+    """Type value into the first selector that becomes visible."""
+    for selector in selectors:
+        field = page.locator(selector).first
+        try:
+            field.wait_for(state="visible", timeout=wait_ms)
+        except PlaywrightTimeoutError:
+            continue
+        # Type key by key so the page's own input handlers see the value.
+        field.press_sequentially(value, delay=20)
+        return
+
+
 def _autofill(page, username: str, password: str) -> None:
     """Best-effort pre-fill of the sign-in form. Never submits."""
     try:
-        user_field = page.locator(_USERNAME_SELECTOR).first
-        user_field.wait_for(state="visible", timeout=10_000)
-        user_field.fill(username)
-        page.locator(_PASSWORD_SELECTOR).first.fill(password, timeout=5_000)
+        _type_into(page, (_USERNAME_FIELD, _USERNAME_FALLBACK), username, 10_000)
+        _type_into(page, (_PASSWORD_FIELD, _PASSWORD_FALLBACK), password, 3_000)
     except PlaywrightError:
         pass
 

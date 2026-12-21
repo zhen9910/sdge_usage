@@ -126,3 +126,46 @@ def test_login_autofills_saved_credentials(monkeypatch):
     sdge_auth.save_credentials("me", "secret")
     sdge_auth.login()
     assert filled == [("me", "secret")]
+
+
+class FakeLocator:
+    def __init__(self, page, selector):
+        self.page, self.selector = page, selector
+
+    @property
+    def first(self):
+        return self
+
+    def count(self):
+        return 1 if self.selector in self.page.present else 0
+
+    def wait_for(self, state, timeout):
+        if self.selector not in self.page.present:
+            raise PlaywrightTimeoutError("not visible")
+
+    def fill(self, value, timeout=None):
+        self.page.typed.append((self.selector, "fill", value))
+
+    def press_sequentially(self, value, delay=None, timeout=None):
+        self.page.typed.append((self.selector, "type", value))
+
+
+class FormPage:
+    def __init__(self, present):
+        self.present = present
+        self.typed = []
+
+    def locator(self, selector):
+        return FakeLocator(self, selector)
+
+
+def test_autofill_types_into_sdge_login_fields():
+    page = FormPage(present={"#usernamex", "#passwordx"})
+    sdge_auth._autofill(page, "me@example.com", "secret")
+    assert ("#usernamex", "type", "me@example.com") in page.typed
+    assert ("#passwordx", "type", "secret") in page.typed
+
+
+def test_autofill_never_targets_hidden_user_fields():
+    assert "visible=true" in sdge_auth._USERNAME_FALLBACK
+    assert "visible=true" in sdge_auth._PASSWORD_FALLBACK
