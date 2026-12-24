@@ -25,6 +25,7 @@ Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, ro
 - Run `usage` with a Bash timeout of 180000 ms. Cached ranges return instantly; anything not cached is downloaded from SDGE by a headless browser (20–60 s).
 - Run `usage` commands one at a time, never in parallel: they share one browser profile.
 - Add `--refresh` only if the user asks for the latest numbers again after you reported missing recent days.
+- `--offline` answers from cached data only and never contacts SDGE. Use it only as the fallback in section 2.
 
 ## 2. Handle the exit code
 
@@ -32,9 +33,11 @@ Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, ro
 |---|---|---|
 | 0 | OK | Answer (section 3). |
 | 1 | Bad input or other error | `ERROR bad_input:` → fix the dates and run again. Any other kind (`browser_error`, `keychain_error`, or a traceback) → tell the user the message and don't retry. |
-| 2 | No session or session expired | Tell the user: "I need to sign in to SDGE, so I'm opening a sign-in window. With saved credentials it signs in by itself; otherwise please log in there." Run `login` with a Bash timeout of 360000 ms. If it exits 0, run the original `usage` command again (once). |
+| 2 | No session or session expired | Tell the user: "I need to sign in to SDGE, so I'm opening a sign-in window. With saved credentials it signs in by itself; otherwise please log in there." Run `login` with a Bash timeout of 360000 ms. If it exits 0, run the original `usage` command again (once). If `login` fails, run the original command with `--offline` added and answer from it (see the fallback below). |
 | 3 | SDGE portal changed | Tell the user the SDGE website layout seems to have changed and the downloader needs updating; they can inspect it by running `usage ... --debug` with the same wrapper. Don't retry. |
-| 4 | Login cancelled, timed out, or refused | If the message says SDGE is "unable to process your request", SDGE is limiting sign-ins: tell the user to wait at least 30 minutes and don't run `login` again now. Otherwise ask whether to open the sign-in window again. Never run `login` more than once per user request. |
+| 4 | Login cancelled, timed out, or refused | Use the fallback below. If the message says SDGE is "unable to process your request", SDGE is limiting sign-ins: tell the user to try again in a few hours (the block can last well over an hour) and don't run `login` again now. Otherwise ask whether to open the sign-in window again. Never run `login` more than once per user request. |
+
+**Fallback when sign-in fails.** Run the original `usage` command with `--offline` added. It answers from cached data without contacting SDGE. Answer as in section 3, say plainly that the numbers come from saved data, and name the missing days from `warnings`. If it fails too (for example, no cached billing dates yet), just explain the sign-in problem.
 
 Login notes:
 - With credentials saved in the Keychain, the window fills them in and clicks Log in by itself (SDGE uses invisible reCAPTCHA v3). If SDGE shows a visible reCAPTCHA challenge or asks for a two-factor code, the user completes it in the window. Never try to solve those yourself.

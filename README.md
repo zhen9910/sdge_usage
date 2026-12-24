@@ -35,7 +35,7 @@ Your session, browser profile and usage cache live in `~/Library/Application Sup
 
 ## Using it
 
-In Claude Code (any folder), just ask. When your SDGE session expires, Claude opens the sign-in window, which signs in by itself with your saved credentials, and carries on. SDGE limits repeated sign-ins; if it says it is "unable to process your request", wait 30+ minutes.
+In Claude Code (any folder), just ask. When your SDGE session expires, Claude opens the sign-in window, which signs in by itself with your saved credentials, and carries on. SDGE limits repeated sign-ins; if it says it is "unable to process your request", Claude answers from the data already saved on your Mac and tells you which days are missing. Try again in a few hours.
 
 You can also run the CLI yourself through the plugin's wrapper:
 

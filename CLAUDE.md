@@ -25,6 +25,7 @@ python -m pytest tests/test_sdge_cli.py::test_fetches_only_missing_span -v
 python src/sdge_cli.py login [--save-credentials]        # headed Chrome sign-in; auto-submits with Keychain credentials
 python src/sdge_cli.py usage --cycle current|previous [--json]
 python src/sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
+python src/sdge_cli.py usage --cycle current --offline [--json]   # cached data only; the skill's fallback when sign-in fails
 python src/sdge_cli.py status
 python src/sdge_cli.py logout [--forget-credentials]
 
@@ -44,7 +45,7 @@ Code lives in `src/` (flat modules that import each other; `tests/conftest.py` p
 | `usage_store.py` | `UsageStore` (SQLite `usage.db` in the state folder): `readings`, `bill_ends`, `fetch_attempts`. A day counts as complete once it has a 23:xx reading. Duplicate timestamps in one batch (DST fall-back hour) are summed. |
 | `sdge_auth.py` | The only owner of login state: `session.json` (cookies, 0600), `chrome-profile/` (persistent Chrome profile), Keychain service `sdge-usage`. `open_context()`, `save_cookies()`, `login()` (headed; types into `#usernamex`/`#passwordx`, clicks `#btnlogin` when `hdnEnabledCaptchaVersion` is `3`, at most once per 15 min (`login_state.json`), polls up to 300 s for `/portal/Dashboard`; SDGE's "unable to process your request" throttle page → `LoginRefused`), `SessionExpired`, `LoginCancelled`. |
 | `sdge_fetch.py` | `SdgePortal` context manager (headless): goes to `Usage/Index` (a redirect away → `SessionExpired`), `bill_end_labels()`, `download_csv(start, end)` via the Green Button dialog's From/To calendars. Raises `PortalChanged` when selectors stop matching. Saves refreshed cookies on a clean exit. |
-| `sdge_cli.py` | argparse entry point. `get_usage()` resolves the range, downloads only missing days (a day SDGE had no data for is retried at most every 6 h unless `--refresh`; a failed download covering only the last 3 days is reported as lag, not exit 3), summarises from the cache. |
+| `sdge_cli.py` | argparse entry point. `get_usage()` resolves the range, downloads only missing days (a day SDGE had no data for is retried at most every 6 h unless `--refresh`; a failed download covering only the last 3 days is reported as lag, not exit 3), summarises from the cache. `--offline` never contacts SDGE (no bill-end refresh, no downloads). |
 | `skills/sdge-usage/SKILL.md` | Plugin skill. Static: commands go through `<skill base directory>/scripts/sdge`, a bash wrapper that runs `uv run --script src/sdge_cli.py` (dependencies come from the PEP 723 block at the top of `src/sdge_cli.py`). |
 | `.claude-plugin/` | `plugin.json` + `marketplace.json` (the repo is its own marketplace). |
 | `install.sh` | Prerequisites, uv env, legacy-state migration, plugin install from a `git archive HEAD` export (Claude Code copies folder marketplaces wholesale, `.env` included), optional first sign-in. Always uninstalls/reinstalls the plugin, because `plugin update` keeps the cache when the version is unchanged. |

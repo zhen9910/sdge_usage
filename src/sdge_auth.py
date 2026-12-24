@@ -195,7 +195,7 @@ def _wait_for_dashboard(page, timeout_s: int) -> None:
         if page.get_by_text(_THROTTLE_TEXT).count():
             raise LoginRefused(
                 "SDGE says it is 'unable to process your request' — it limits repeated "
-                "sign-ins. Wait at least 30 minutes before trying again."
+                "sign-ins. Try again in a few hours (the block can last well over an hour)."
             )
         if time.monotonic() >= deadline:
             raise LoginCancelled(f"Login timed out after {timeout_s} s")

@@ -309,3 +309,38 @@ def test_unexpected_browser_error_is_reported(store, capsys):
     code, out = call_main(["usage", "--from", "2026-12-01", "--to", "2026-12-02"], store, portal, capsys)
     assert code == 1
     assert out.err.startswith("ERROR browser_error")
+
+
+def test_offline_never_opens_portal_and_reports_missing_days(store):
+    store.set_bill_ends([date(2026, 11, 12), date(2026, 12, 11)])
+    store.add_readings("12345", complete_day_readings(date(2026, 12, 12), date(2026, 12, 16)))
+    portal = FakePortal(enter_error=sdge_auth.SessionExpired("expired"))
+    result = run(store, portal, cycle="current", offline=True)
+    assert portal.opened == 0
+    assert result["source"] == "cache"
+    assert result["data_through"] == "2026-12-16"
+    assert result["total_kwh"] == 5 * 1.5
+    assert any("2026-12-17 – 2026-12-20" in w and "not downloaded" in w for w in result["warnings"])
+
+
+def test_offline_skips_stale_bill_end_refresh(store):
+    store.set_bill_ends([date(2026, 10, 13), date(2026, 11, 12)])  # stale: would normally re-read
+    portal = FakePortal()
+    result = run(store, portal, cycle="current", offline=True)
+    assert portal.opened == 0
+    assert result["start"] == "2026-11-13"
+
+
+def test_offline_without_cached_bill_ends_is_bad_input(store):
+    with pytest.raises(ValueError, match="billing"):
+        run(store, FakePortal(), cycle="current", offline=True)
+
+
+def test_offline_flag_via_main(store, capsys):
+    store.add_readings("12345", complete_day_readings(date(2026, 12, 1), date(2026, 12, 2)))
+    portal = FakePortal(enter_error=sdge_auth.SessionExpired("expired"))
+    code, out = call_main(["usage", "--from", "2026-12-01", "--to", "2026-12-03", "--offline", "--json"],
+                          store, portal, capsys)
+    assert code == 0
+    assert portal.opened == 0
+    assert '"source": "cache"' in out.out

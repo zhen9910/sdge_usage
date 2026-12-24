@@ -11,6 +11,7 @@
 
     python src/sdge_cli.py usage --cycle current [--json]
     python src/sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
+    python src/sdge_cli.py usage --cycle current --offline [--json]   # cached data only, no SDGE
     python src/sdge_cli.py login [--save-credentials]
     python src/sdge_cli.py status
     python src/sdge_cli.py logout [--forget-credentials]
@@ -67,8 +68,13 @@ def get_usage(
     now: datetime,
     portal_factory: Callable,
     refresh: bool = False,
+    offline: bool = False,
 ) -> dict:
-    """Answer a usage query from the cache, downloading only missing days."""
+    """Answer a usage query from the cache, downloading only missing days.
+
+    With offline=True SDGE is never contacted (for when the session has expired
+    and SDGE is refusing sign-ins): the answer covers whatever is cached.
+    """
     warnings: list[str] = []
     source = "cache"
 
@@ -84,7 +90,9 @@ def get_usage(
         # 1. Resolve the date range.
         if cycle:
             bill_ends = store.bill_ends()
-            if bill_ends_stale(bill_ends, today, store.bill_ends_checked_at(), now):
+            if offline and not bill_ends:
+                raise ValueError("No cached billing dates yet; the billing cycle can't be worked out offline")
+            if not offline and bill_ends_stale(bill_ends, today, store.bill_ends_checked_at(), now):
                 bill_ends = infer_bill_end_dates(open_portal().bill_end_labels(), today)
                 store.set_bill_ends(bill_ends, checked_at=now)
             start, end = cycle_range(bill_ends, cycle, today)
@@ -107,7 +115,7 @@ def get_usage(
             d for d in store.missing_days(start, fetch_end)
             if refresh or not store.recently_attempted(d, now)
         ]
-        if need:
+        if need and not offline:
             try:
                 csv_bytes = open_portal().download_csv(min(need), max(need))
                 try:
@@ -124,7 +132,12 @@ def get_usage(
 
     # 3. Summarise from the cache.
     still_missing = store.missing_days(start, end)
-    if still_missing:
+    if still_missing and offline:
+        warnings.append(
+            f"No cached data for {still_missing[0]} – {still_missing[-1]}; not downloaded "
+            "because SDGE wasn't contacted (offline)."
+        )
+    elif still_missing:
         warnings.append(
             f"No complete data yet for {still_missing[0]} – {still_missing[-1]} "
             "(SDGE usually publishes usage with a 1–2 day lag)."
@@ -170,6 +183,7 @@ def _cmd_usage(args, store, today, now, portal_factory) -> int:
     result = get_usage(
         store, args.start, args.end, args.cycle, today, now,
         portal_factory or _real_portal_factory(args.debug), refresh=args.refresh,
+        offline=args.offline,
     )
     if args.json:
         print(json.dumps(result, indent=2))
@@ -256,6 +270,7 @@ def _build_parser() -> argparse.ArgumentParser:
     usage.add_argument("--from", dest="start", type=_iso_date)
     usage.add_argument("--to", dest="end", type=_iso_date)
     usage.add_argument("--refresh", action="store_true", help="re-download days SDGE had no data for")
+    usage.add_argument("--offline", action="store_true", help="answer from cached data only; never contact SDGE")
     usage.add_argument("--debug", action="store_true", help="headed browser with Inspector pauses")
     usage.add_argument("--json", action="store_true")
 
