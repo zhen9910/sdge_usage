@@ -187,27 +187,31 @@ def _on_dashboard(page) -> bool:
     return urlparse(page.url).path.startswith("/portal/Dashboard")
 
 
-def _wait_for_dashboard(page, timeout_s: int) -> None:
+def _wait_for_dashboard(page, timeout_s: int, manual: bool = False) -> None:
     """Poll once a second until the Dashboard URL appears (no waiting for its
     slow "load" event), SDGE shows its refusal message, or time runs out."""
     deadline = time.monotonic() + timeout_s
     while not _on_dashboard(page):
         if page.get_by_text(_THROTTLE_TEXT).count():
-            raise LoginRefused(
-                "SDGE says it is 'unable to process your request' — it limits repeated "
-                "sign-ins. Try again in a few hours (the block can last well over an hour)."
+            advice = (
+                "It limits repeated sign-ins; try again in a few hours."
+                if manual else
+                "It may be refusing the automatic sign-in; run `login --manual` to sign in by hand."
             )
+            raise LoginRefused(f"SDGE says it is 'unable to process your request'. {advice}")
         if time.monotonic() >= deadline:
             raise LoginCancelled(f"Login timed out after {timeout_s} s")
         page.wait_for_timeout(1000)
 
 
-def login(timeout_s: int = LOGIN_TIMEOUT_S) -> None:
+def login(timeout_s: int = LOGIN_TIMEOUT_S, manual: bool = False) -> None:
     """Open a Chrome window on the SDGE sign-in page and sign in.
 
     With Keychain credentials the form is filled and submitted (at most once
-    per SUBMIT_COOLDOWN); otherwise the user signs in. Returns once the browser
-    reaches the portal Dashboard (cookies saved).
+    per SUBMIT_COOLDOWN); otherwise the user signs in. With manual=True the form
+    is never touched, because SDGE sometimes refuses the automatic sign-in while
+    accepting the user's own. Returns once the browser reaches the portal
+    Dashboard (cookies saved).
 
     Raises:
         LoginRefused: SDGE showed its "unable to process your request" message.
@@ -219,14 +223,14 @@ def login(timeout_s: int = LOGIN_TIMEOUT_S) -> None:
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(BASE_URL)
             page.wait_for_load_state("domcontentloaded")
-            creds = load_credentials()
+            creds = None if manual else load_credentials()
             if creds and not _on_dashboard(page):
                 now = datetime.now()
                 submit = _submit_allowed(now)
                 _autofill(page, *creds, submit=submit)
                 if submit:
                     _record_submit(now)
-            _wait_for_dashboard(page, timeout_s)
+            _wait_for_dashboard(page, timeout_s, manual)
             save_cookies(context)
         except PlaywrightTimeoutError:
             raise LoginCancelled(f"Login timed out after {timeout_s} s") from None

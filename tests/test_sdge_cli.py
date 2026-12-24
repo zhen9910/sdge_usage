@@ -208,14 +208,24 @@ def test_portal_changed_exit_3(store, capsys):
 
 
 def test_login_success_exit_0(store, capsys, monkeypatch):
-    monkeypatch.setattr(sdge_auth, "login", lambda: None)
+    monkeypatch.setattr(sdge_auth, "login", lambda **kw: None)
     code, out = call_main(["login"], store, FakePortal(), capsys)
     assert code == 0
     assert "Logged in to SDGE" in out.out
 
 
+@pytest.mark.parametrize("flags, manual", [([], False), (["--manual"], True)])
+def test_login_manual_flag_reaches_login(store, capsys, monkeypatch, flags, manual):
+    calls = []
+    monkeypatch.setattr(sdge_auth, "login", lambda manual: calls.append(manual))
+    code, out = call_main(["login", *flags], store, FakePortal(), capsys)
+    assert code == 0
+    assert calls == [manual]
+    assert ("automatically" in out.out) is not manual
+
+
 def test_login_cancelled_exit_4(store, capsys, monkeypatch):
-    def cancelled():
+    def cancelled(**kw):
         raise sdge_auth.LoginCancelled("Login window was closed")
     monkeypatch.setattr(sdge_auth, "login", cancelled)
     code, out = call_main(["login"], store, FakePortal(), capsys)
@@ -246,7 +256,7 @@ def test_save_credentials_without_tty_uses_dialog(store, capsys, monkeypatch):
     monkeypatch.setattr(sdge_cli.sys, "stdin", FakeStdin())
     monkeypatch.setattr(sdge_cli.subprocess, "run", fake_run)
     monkeypatch.setattr(sdge_auth, "save_credentials", lambda u, p: saved.append((u, p)))
-    monkeypatch.setattr(sdge_auth, "login", lambda: None)
+    monkeypatch.setattr(sdge_auth, "login", lambda **kw: None)
     code, out = call_main(["login", "--save-credentials"], store, FakePortal(), capsys)
     assert code == 0
     assert saved == [("me@example.com", "secret")]
@@ -259,7 +269,7 @@ def test_save_credentials_dialog_cancel_exit_4(store, capsys, monkeypatch):
     monkeypatch.setattr(sdge_cli.sys, "stdin", FakeStdin())
     monkeypatch.setattr(sdge_cli.subprocess, "run",
                         lambda cmd, capture_output, text: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="User canceled. (-128)"))
-    monkeypatch.setattr(sdge_auth, "login", lambda: pytest.fail("login must not run"))
+    monkeypatch.setattr(sdge_auth, "login", lambda **kw: pytest.fail("login must not run"))
     code, out = call_main(["login", "--save-credentials"], store, FakePortal(), capsys)
     assert code == 4
     assert out.err.startswith("ERROR login_cancelled")

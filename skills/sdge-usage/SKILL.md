@@ -33,14 +33,15 @@ Answer questions about the user's SDGE electricity usage (EV-TOU-5 rate plan, ro
 |---|---|---|
 | 0 | OK | Answer (section 3). |
 | 1 | Bad input or other error | `ERROR bad_input:` → fix the dates and run again. Any other kind (`browser_error`, `keychain_error`, or a traceback) → tell the user the message and don't retry. |
-| 2 | No session or session expired | Tell the user: "I need to sign in to SDGE, so I'm opening a sign-in window. With saved credentials it signs in by itself; otherwise please log in there." Run `login` with a Bash timeout of 360000 ms. If it exits 0, run the original `usage` command again (once). If `login` fails, run the original command with `--offline` added and answer from it (see the fallback below). |
+| 2 | No session or session expired | Tell the user: "I need to sign in to SDGE, so I'm opening a sign-in window. With saved credentials it signs in by itself; otherwise please log in there." Run `login` with a Bash timeout of 360000 ms. If it exits 0, run the original `usage` command again (once). If `login` fails, follow the exit 4 row. |
 | 3 | SDGE portal changed | Tell the user the SDGE website layout seems to have changed and the downloader needs updating; they can inspect it by running `usage ... --debug` with the same wrapper. Don't retry. |
-| 4 | Login cancelled, timed out, or refused | Use the fallback below. If the message says SDGE is "unable to process your request", SDGE is limiting sign-ins: tell the user to try again in a few hours (the block can last well over an hour) and don't run `login` again now. Otherwise ask whether to open the sign-in window again. Never run `login` more than once per user request. |
+| 4 | Login cancelled, timed out, or refused | If the message suggests `login --manual`, SDGE refused the automatic sign-in but may accept the user's own. Tell the user: "SDGE refused the automatic sign-in, so I'm opening the window again. Please type your login and click Log in yourself; you have 5 minutes." Run `login --manual` once (Bash timeout 360000 ms). If it exits 0, run the original `usage` command again (once). If it is refused too, use the fallback below and tell the user to try again in a few hours. For a cancelled or timed-out login, use the fallback below and ask whether to open the sign-in window again. Per user request, never run plain `login` or `login --manual` more than once each. |
 
 **Fallback when sign-in fails.** Run the original `usage` command with `--offline` added. It answers from cached data without contacting SDGE. Answer as in section 3, say plainly that the numbers come from saved data, and name the missing days from `warnings`. If it fails too (for example, no cached billing dates yet), just explain the sign-in problem.
 
 Login notes:
 - With credentials saved in the Keychain, the window fills them in and clicks Log in by itself (SDGE uses invisible reCAPTCHA v3). If SDGE shows a visible reCAPTCHA challenge or asks for a two-factor code, the user completes it in the window. Never try to solve those yourself.
+- `login --manual` never fills in or submits the form, even with saved credentials. Go straight to it if the user asks to sign in by hand.
 - If `status` shows `Credentials: not saved`, offer once to save them for auto-fill. If the user agrees, run `login --save-credentials` (Bash timeout 360000 ms): macOS dialogs ask for the username and password (stored in the Keychain, never seen by you), then the sign-in window opens.
 
 ## 3. Answer

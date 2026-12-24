@@ -12,7 +12,7 @@
     python src/sdge_cli.py usage --cycle current [--json]
     python src/sdge_cli.py usage --from 2026-11-01 --to 2026-11-15 [--json] [--refresh] [--debug]
     python src/sdge_cli.py usage --cycle current --offline [--json]   # cached data only, no SDGE
-    python src/sdge_cli.py login [--save-credentials]
+    python src/sdge_cli.py login [--save-credentials] [--manual]
     python src/sdge_cli.py status
     python src/sdge_cli.py logout [--forget-credentials]
 
@@ -218,8 +218,10 @@ def _cmd_login(args) -> int:
             raise ValueError("Username and password are both required")
         sdge_auth.save_credentials(username, password)
         print("Saved to macOS Keychain (service 'sdge-usage').")
-    print("Opening SDGE sign-in window… (it signs in automatically with saved credentials; finish any extra step there)", flush=True)
-    sdge_auth.login()
+    hint = ("type your username and password there and click Log in" if args.manual else
+            "it signs in automatically with saved credentials; finish any extra step there")
+    print(f"Opening SDGE sign-in window… ({hint})", flush=True)
+    sdge_auth.login(manual=args.manual)
     print("✓ Logged in to SDGE")
     return EXIT_OK
 
@@ -276,6 +278,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     login = sub.add_parser("login", help="open a browser window to sign in to SDGE")
     login.add_argument("--save-credentials", action="store_true", help="store username/password in Keychain first")
+    login.add_argument("--manual", action="store_true",
+                       help="sign in by hand: no auto-fill or auto-submit (use when SDGE refuses the automatic sign-in)")
 
     sub.add_parser("status", help="session, credentials and cache state")
 

@@ -291,3 +291,26 @@ def test_autofill_submits_even_without_remember_me_checkbox():
     page = SubmitPage(captcha_version="3")  # no #rmbrmer on the page
     sdge_auth._autofill(page, "me@example.com", "secret")
     assert page.clicked == ["#btnlogin"]
+
+
+def test_manual_login_leaves_the_form_to_the_user(monkeypatch):
+    # FakePage has no locator(), so also fail loudly if autofill is attempted.
+    monkeypatch.setattr(sdge_auth, "_autofill", lambda *a, **k: pytest.fail("manual login must not autofill"))
+    sdge_auth.save_credentials("me", "secret")
+    _fake_browser(monkeypatch, FakePage())
+    sdge_auth.login(manual=True)
+    assert sdge_auth.session_exists()
+    assert not sdge_auth.LOGIN_STATE_FILE.exists()  # no automatic submit to cool down from
+
+
+def test_refused_automatic_login_suggests_manual(monkeypatch):
+    _fake_browser(monkeypatch, FakePage(reach_after=None, throttled=True))
+    with pytest.raises(sdge_auth.LoginRefused, match="login --manual"):
+        sdge_auth.login()
+
+
+def test_refused_manual_login_says_to_wait(monkeypatch):
+    _fake_browser(monkeypatch, FakePage(reach_after=None, throttled=True))
+    with pytest.raises(sdge_auth.LoginRefused, match="few hours") as e:
+        sdge_auth.login(manual=True)
+    assert "--manual" not in str(e.value)
